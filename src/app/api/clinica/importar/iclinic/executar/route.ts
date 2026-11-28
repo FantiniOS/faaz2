@@ -3,6 +3,7 @@ export const dynamic = "force-dynamic";
 import { NextRequest, NextResponse } from "next/server";
 import { getSessao } from "@/lib/auth-session";
 import { logOracleRouteError } from "@/lib/db/oracle-utils";
+import { registrarAcessoNegado } from "@/lib/audit-logger";
 import {
   extrairClientIp,
   isDiretoriaExportacaoAutorizada,
@@ -34,6 +35,12 @@ export async function POST(req: NextRequest) {
     }
 
     if (!isDiretoriaExportacaoAutorizada(sessao)) {
+      await registrarAcessoNegado({
+        req,
+        sessao,
+        rota: "/api/clinica/importar/iclinic/executar",
+        motivo: "Importação iClinic restrita à Diretoria Clínica",
+      });
       return NextResponse.json(
         {
           error:

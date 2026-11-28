@@ -46,6 +46,7 @@ import {
   type CategoriaExportacao,
   type ResumoExportacaoContagens,
 } from "@/lib/exportacao-lgpd-types";
+import { registrarAuditoria } from "@/lib/audit-logger";
 
 const DEFAULT_FAAZ_NAME = "Clínica FAAZ";
 
@@ -2330,47 +2331,25 @@ export async function registrarAuditoriaExportacao(params: {
     ...metadata,
   });
 
-  try {
-    const ds = await getDataSource();
-    const auditId = crypto.randomUUID();
-    const ipHash = params.clientIp
-      ? crypto.createHash("sha256").update(params.clientIp).digest("hex")
-      : null;
-    const ua = (params.userAgent || "").slice(0, 255) || null;
-    const actorUserId = params.sessao.userId || null;
+  const resumoContagens =
+    params.actionType === "CLINIC_DATA_EXPORT"
+      ? `Exportou pacote completo de dados da clínica (${params.nomeArquivo})`
+      : `Exportou pacote LGPD individual do paciente (${params.nomeArquivo})`;
 
-    await ds.query(
-      `INSERT INTO AUDIT_LOGS (
-         ID, ORGANIZATION_ID, ACTOR_USER_ID, ACTOR_ROLE, ACTION_TYPE, CATEGORY,
-         TARGET_ENTITY, TARGET_ENTITY_ID, PATIENT_ID, SEVERITY,
-         METADATA_SANITIZED, IP_HASH, USER_AGENT, CREATED_BY, UPDATED_BY
-       ) VALUES (
-         :1, :2, :3, :4, :5, 'CLINICAL_ACCESS',
-         :6, :7, :8, 'HIGH',
-         :9, :10, :11, :12, :13
-       )`,
-      [
-        auditId,
-        params.organizationId,
-        actorUserId,
-        (params.sessao.cargo || params.sessao.role || "UNKNOWN").slice(0, 40),
-        params.actionType,
-        params.targetEntity,
-        params.targetEntityId,
-        params.patientId ?? null,
-        JSON.stringify(metadata),
-        ipHash,
-        ua,
-        actorUserId,
-        actorUserId,
-      ],
-    );
-  } catch (err) {
-    console.warn(
-      "[AUDIT][EXPORTACAO_LGPD] Falha ao gravar em AUDIT_LOGS (log estruturado já emitido):",
-      err,
-    );
-  }
+  await registrarAuditoria({
+    action: params.actionType,
+    category: "PORTABILIDADE",
+    resourceType: params.targetEntity,
+    resourceId: params.targetEntityId,
+    patientId: params.patientId ?? null,
+    organizationId: params.organizationId,
+    sessao: params.sessao,
+    clientIp: params.clientIp ?? null,
+    userAgent: params.userAgent ?? null,
+    severity: "HIGH",
+    summary: resumoContagens,
+    metadata,
+  });
 }
 
 // ============================================================================

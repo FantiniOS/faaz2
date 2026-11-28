@@ -23,6 +23,7 @@ import {
   podeCadastrarPacientes,
   podeExcluirPacientes,
 } from "@/lib/auth-rbac";
+import { registrarAcessoNegado, registrarAuditoria } from "@/lib/audit-logger";
 import {
   normalizarObjetivoClinicoValor,
   resolverObjetivoAtivo,
@@ -421,6 +422,20 @@ async function handleUpdate(
         })
       : null;
 
+    if (sessao && pacienteAtualizado) {
+      await registrarAuditoria({
+        action: "PACIENTE_UPDATED",
+        category: "PACIENTE",
+        resourceType: "PATIENT",
+        resourceId: pacienteAtualizado.id,
+        patientId: pacienteAtualizado.id,
+        organizationId: pacienteAtualizado.organizationId,
+        sessao,
+        req,
+        summary: `Atualizou dados cadastrais do paciente ${pacienteAtualizado.fullName}`,
+      });
+    }
+
     return NextResponse.json({
       sucesso: true,
       mensagem: "Paciente alterado com sucesso!",
@@ -452,14 +467,24 @@ async function handleUpdate(
 /**
  * DELETE /api/pacientes/[id] — Excluir paciente e todos os registros filhos em transação única
  */
-export async function DELETE(_req: NextRequest, { params }: RouteParams) {
+export async function DELETE(req: NextRequest, { params }: RouteParams) {
   let pacienteIdLog = "";
   try {
     const { id } = await params;
     pacienteIdLog = id;
-    const sessao = await getSessao();
+    const sessao = await getSessao(req);
+    if (!sessao) {
+      return NextResponse.json({ error: "Não autenticado." }, { status: 401 });
+    }
 
-    if (!sessao || !podeExcluirPacientes(sessao.cargo)) {
+    if (!podeExcluirPacientes(sessao.cargo)) {
+      await registrarAcessoNegado({
+        req,
+        sessao,
+        rota: `/api/pacientes/${id}`,
+        motivo: "Exclusão de paciente restrita à Diretoria Clínica/Administrador",
+        patientId: id,
+      });
       return NextResponse.json(
         {
           error:
@@ -473,7 +498,7 @@ export async function DELETE(_req: NextRequest, { params }: RouteParams) {
     const patientRepo = await getRepository(PatientEntity);
     const paciente = await patientRepo.findOne({
       where: { id },
-      select: { id: true, cpf: true, recordCode: true, fullName: true },
+      select: { id: true, cpf: true, recordCode: true, fullName: true, organizationId: true },
     });
 
     if (!paciente) {
@@ -753,6 +778,18 @@ export async function DELETE(_req: NextRequest, { params }: RouteParams) {
     });
 
     invalidarCacheMetricaPeso();
+
+    await registrarAuditoria({
+      action: "PACIENTE_DELETED",
+      category: "PACIENTE",
+      resourceType: "PATIENT",
+      resourceId: paciente.id,
+      patientId: null,
+      organizationId: paciente.organizationId || sessao.organizationId || null,
+      sessao,
+      req,
+      summary: `Excluiu cadastro do paciente ${paciente.fullName} (${paciente.recordCode || paciente.id})`,
+    });
 
     return NextResponse.json({
       sucesso: true,

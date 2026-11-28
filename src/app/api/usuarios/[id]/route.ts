@@ -16,6 +16,7 @@ import {
 import { logOracleRouteError } from "@/lib/db/oracle-utils";
 import { getSessao } from "@/lib/auth-session";
 import { podeGerenciarEquipe } from "@/lib/auth-rbac";
+import { registrarAcessoNegado, registrarAuditoria } from "@/lib/audit-logger";
 import {
   comporTextoSpecialtyUsuario,
   encontrarEspecialidadeCompativel,
@@ -43,8 +44,17 @@ export async function PUT(
   props: { params: Promise<{ id: string }> },
 ) {
   try {
-    const sessao = await getSessao();
-    if (!sessao || !podeGerenciarEquipe(sessao.cargo)) {
+    const sessao = await getSessao(request);
+    if (!sessao) {
+      return NextResponse.json({ error: "Não autenticado." }, { status: 401 });
+    }
+    if (!podeGerenciarEquipe(sessao.cargo)) {
+      await registrarAcessoNegado({
+        req: request,
+        sessao,
+        rota: "/api/usuarios/[id]",
+        motivo: "Edição de equipe restrita à Diretoria Clínica e Administradores",
+      });
       return NextResponse.json(
         {
           error:
@@ -326,6 +336,74 @@ export async function PUT(
         null
       : null;
 
+    const senhaAlterada = Boolean(passwordHashUpdate);
+    const cargoMudou = targetCargo !== userExistente.cargo;
+    const desativado =
+      (targetAccountStatus === "REVOKED" || targetAccountStatus === "LOCKED") &&
+      targetAccountStatus !== userExistente.accountStatus;
+
+    if (senhaAlterada) {
+      await registrarAuditoria({
+        action: "PASSWORD_CHANGED",
+        category: "AUTENTICACAO",
+        resourceType: "USER",
+        resourceId: id,
+        organizationId: userExistente.organizationId,
+        sessao,
+        req: request,
+        summary: `Alterou a senha de acesso de ${targetFullName} (@${targetUsername})`,
+        metadata: { alvoUsername: targetUsername },
+      });
+    }
+
+    if (cargoMudou) {
+      await registrarAuditoria({
+        action: "TEAM_ROLE_CHANGED",
+        category: "EQUIPE",
+        resourceType: "USER",
+        resourceId: id,
+        organizationId: userExistente.organizationId,
+        sessao,
+        req: request,
+        summary: `Alterou cargo de ${targetFullName} (@${targetUsername}) de ${userExistente.cargo} para ${targetCargo}`,
+        metadata: {
+          alvoUsername: targetUsername,
+          cargoAnterior: userExistente.cargo,
+          cargoNovo: targetCargo,
+        },
+      });
+    } else if (desativado) {
+      await registrarAuditoria({
+        action: "TEAM_MEMBER_DEACTIVATED",
+        category: "EQUIPE",
+        resourceType: "USER",
+        resourceId: id,
+        organizationId: userExistente.organizationId,
+        sessao,
+        req: request,
+        summary: `Desativou conta de ${targetFullName} (@${targetUsername}) — status ${targetAccountStatus}`,
+        metadata: {
+          alvoUsername: targetUsername,
+          statusNovo: targetAccountStatus,
+        },
+      });
+    } else if (!senhaAlterada) {
+      await registrarAuditoria({
+        action: "TEAM_MEMBER_UPDATED",
+        category: "EQUIPE",
+        resourceType: "USER",
+        resourceId: id,
+        organizationId: userExistente.organizationId,
+        sessao,
+        req: request,
+        summary: `Atualizou cadastro do membro ${targetFullName} (@${targetUsername})`,
+        metadata: {
+          alvoUsername: targetUsername,
+          alvoCargo: targetCargo,
+        },
+      });
+    }
+
     return NextResponse.json({
       sucesso: true,
       mensagem: "Membro da equipe atualizado com sucesso.",
@@ -354,12 +432,21 @@ export async function PUT(
  * Acesso exclusivo: DONO_CLINICA e ADMINISTRADOR (RBAC)
  */
 export async function DELETE(
-  _request: Request,
+  request: Request,
   props: { params: Promise<{ id: string }> },
 ) {
   try {
-    const sessao = await getSessao();
-    if (!sessao || !podeGerenciarEquipe(sessao.cargo)) {
+    const sessao = await getSessao(request);
+    if (!sessao) {
+      return NextResponse.json({ error: "Não autenticado." }, { status: 401 });
+    }
+    if (!podeGerenciarEquipe(sessao.cargo)) {
+      await registrarAcessoNegado({
+        req: request,
+        sessao,
+        rota: "/api/usuarios/[id]",
+        motivo: "Revogação de acesso restrita à Diretoria Clínica e Administradores",
+      });
       return NextResponse.json(
         {
           error:
@@ -404,6 +491,21 @@ export async function DELETE(
         updatedBy: sessao.userId,
       },
     );
+
+    await registrarAuditoria({
+      action: "TEAM_MEMBER_DEACTIVATED",
+      category: "EQUIPE",
+      resourceType: "USER",
+      resourceId: id,
+      organizationId: userExistente.organizationId,
+      sessao,
+      req: request,
+      summary: `Revogou acesso do membro ${userExistente.fullName} (@${userExistente.username})`,
+      metadata: {
+        alvoUsername: userExistente.username,
+        alvoCargo: userExistente.cargo,
+      },
+    });
 
     return NextResponse.json({
       sucesso: true,

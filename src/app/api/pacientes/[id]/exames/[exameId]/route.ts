@@ -6,6 +6,7 @@ import { ensureExamesLaboratoriaisSchema } from "@/lib/db/exames-bootstrap";
 import { logOracleRouteError } from "@/lib/db/oracle-utils";
 import { ExameLaboratorialEntity, PatientEntity } from "@/lib/db/entities";
 import { getSessao } from "@/lib/auth-session";
+import { registrarAcessoNegado, registrarAuditoria } from "@/lib/audit-logger";
 import {
   hasPatientAuthCredentials,
   isCorpoClinicoExamesAutorizado,
@@ -34,6 +35,13 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
     const sessao = await getSessao(req);
     if (!sessao) {
       if (hasPatientAuthCredentials(req)) {
+        await registrarAcessoNegado({
+          req,
+          sessao: { cargo: "PACIENTE" as never, role: "PATIENT" },
+          rota: `/api/pacientes/${id}/exames/${exameId}`,
+          motivo: "Token de paciente bloqueado na edição de exames",
+          patientId: id,
+        });
         return NextResponse.json(
           {
             error:
@@ -50,6 +58,13 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
     }
 
     if (!isCorpoClinicoExamesAutorizado(sessao)) {
+      await registrarAcessoNegado({
+        req,
+        sessao,
+        rota: `/api/pacientes/${id}/exames/${exameId}`,
+        motivo: "Alteração de exames restrita ao corpo clínico",
+        patientId: id,
+      });
       return NextResponse.json(
         {
           error:
@@ -68,7 +83,7 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
         (repo) =>
           repo.findOne({
             where: { id },
-            select: { id: true, organizationId: true, deletedAt: true },
+            select: { id: true, fullName: true, organizationId: true, deletedAt: true },
           }),
         { label: "exames:put-paciente" },
       ),
@@ -146,6 +161,22 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
 
     const saved = await repo.save(existing);
 
+    await registrarAuditoria({
+      action: "EXAME_UPDATED",
+      category: "EXAMES",
+      resourceType: "EXAME",
+      resourceId: saved.id,
+      patientId: paciente.id,
+      organizationId: paciente.organizationId,
+      sessao,
+      req,
+      summary: `Atualizou lote de exames de ${paciente.fullName} (coleta ${payload.dataColeta})`,
+      metadata: {
+        dataColeta: payload.dataColeta,
+        laboratorio: payload.laboratorio || null,
+      },
+    });
+
     return NextResponse.json({
       success: true,
       exame: serializeExame(saved),
@@ -178,6 +209,13 @@ export async function DELETE(req: NextRequest, { params }: RouteParams) {
     const sessao = await getSessao(req);
     if (!sessao) {
       if (hasPatientAuthCredentials(req)) {
+        await registrarAcessoNegado({
+          req,
+          sessao: { cargo: "PACIENTE" as never, role: "PATIENT" },
+          rota: `/api/pacientes/${id}/exames/${exameId}`,
+          motivo: "Token de paciente bloqueado na exclusão de exames",
+          patientId: id,
+        });
         return NextResponse.json(
           {
             error:
@@ -194,6 +232,13 @@ export async function DELETE(req: NextRequest, { params }: RouteParams) {
     }
 
     if (!isCorpoClinicoExamesAutorizado(sessao)) {
+      await registrarAcessoNegado({
+        req,
+        sessao,
+        rota: `/api/pacientes/${id}/exames/${exameId}`,
+        motivo: "Exclusão de exames restrita ao corpo clínico",
+        patientId: id,
+      });
       return NextResponse.json(
         {
           error:
@@ -212,7 +257,7 @@ export async function DELETE(req: NextRequest, { params }: RouteParams) {
         (repo) =>
           repo.findOne({
             where: { id },
-            select: { id: true, organizationId: true, deletedAt: true },
+            select: { id: true, fullName: true, organizationId: true, deletedAt: true },
           }),
         { label: "exames:del-paciente" },
       ),
@@ -254,6 +299,18 @@ export async function DELETE(req: NextRequest, { params }: RouteParams) {
       id: exameId,
       pacienteId: paciente.id,
       organizacaoId: paciente.organizationId,
+    });
+
+    await registrarAuditoria({
+      action: "EXAME_DELETED",
+      category: "EXAMES",
+      resourceType: "EXAME",
+      resourceId: exameId,
+      patientId: paciente.id,
+      organizationId: paciente.organizationId,
+      sessao,
+      req,
+      summary: `Excluiu lote de exames de ${paciente.fullName}`,
     });
 
     return NextResponse.json({

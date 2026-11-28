@@ -3,6 +3,7 @@ export const dynamic = "force-dynamic";
 import { NextRequest, NextResponse } from "next/server";
 import { getSessao } from "@/lib/auth-session";
 import { logOracleRouteError } from "@/lib/db/oracle-utils";
+import { registrarAcessoNegado } from "@/lib/audit-logger";
 import {
   isDiretoriaExportacaoAutorizada,
   obterResumoExportacaoClinica,
@@ -25,6 +26,12 @@ export async function GET(req: NextRequest) {
     }
 
     if (!isDiretoriaExportacaoAutorizada(sessao)) {
+      await registrarAcessoNegado({
+        req,
+        sessao,
+        rota: "/api/clinica/exportar/resumo",
+        motivo: "Resumo de exportação restrito à Diretoria Clínica",
+      });
       return NextResponse.json(
         {
           error:

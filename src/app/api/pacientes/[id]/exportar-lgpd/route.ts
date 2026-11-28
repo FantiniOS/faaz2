@@ -3,6 +3,7 @@ export const dynamic = "force-dynamic";
 import { NextRequest, NextResponse } from "next/server";
 import { getSessao } from "@/lib/auth-session";
 import { logOracleRouteError } from "@/lib/db/oracle-utils";
+import { registrarAcessoNegado } from "@/lib/audit-logger";
 import {
   extrairClientIp,
   gerarPacotePortabilidadePaciente,
@@ -39,6 +40,13 @@ export async function GET(req: NextRequest, { params }: RouteParams) {
             .startsWith("bearer "),
         ) || Boolean(req.headers.get("paciente-id")?.trim());
       if (hasPatientCreds) {
+        await registrarAcessoNegado({
+          req,
+          sessao: { cargo: "PACIENTE" as never, role: "PATIENT" },
+          rota: `/api/pacientes/${pacienteIdLog}/exportar-lgpd`,
+          motivo: "Token de paciente bloqueado na exportação LGPD clínica",
+          patientId: pacienteIdLog || null,
+        });
         return NextResponse.json(
           {
             error:
@@ -55,6 +63,13 @@ export async function GET(req: NextRequest, { params }: RouteParams) {
     }
 
     if (!isCorpoClinicoExportacaoAutorizado(sessao)) {
+      await registrarAcessoNegado({
+        req,
+        sessao,
+        rota: `/api/pacientes/${pacienteIdLog}/exportar-lgpd`,
+        motivo: "Exportação LGPD individual restrita ao corpo clínico",
+        patientId: pacienteIdLog || null,
+      });
       return NextResponse.json(
         {
           error:

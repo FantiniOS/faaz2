@@ -6,6 +6,7 @@ import { ensureExamesLaboratoriaisSchema } from "@/lib/db/exames-bootstrap";
 import { logOracleRouteError } from "@/lib/db/oracle-utils";
 import { ExameLaboratorialEntity, PatientEntity } from "@/lib/db/entities";
 import { getSessao } from "@/lib/auth-session";
+import { registrarAcessoNegado, registrarAuditoria } from "@/lib/audit-logger";
 import {
   hasPatientAuthCredentials,
   isCorpoClinicoExamesAutorizado,
@@ -33,6 +34,13 @@ export async function GET(req: NextRequest, { params }: RouteParams) {
     const sessao = await getSessao(req);
     if (!sessao) {
       if (hasPatientAuthCredentials(req)) {
+        await registrarAcessoNegado({
+          req,
+          sessao: { cargo: "PACIENTE" as never, role: "PATIENT" },
+          rota: `/api/pacientes/${id}/exames`,
+          motivo: "Token de paciente bloqueado na leitura de exames",
+          patientId: id,
+        });
         return NextResponse.json(
           {
             error:
@@ -49,6 +57,13 @@ export async function GET(req: NextRequest, { params }: RouteParams) {
     }
 
     if (!isCorpoClinicoExamesAutorizado(sessao)) {
+      await registrarAcessoNegado({
+        req,
+        sessao,
+        rota: `/api/pacientes/${id}/exames`,
+        motivo: "Exames laboratoriais restritos ao corpo clínico",
+        patientId: id,
+      });
       return NextResponse.json(
         {
           error:
@@ -142,6 +157,13 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     const sessao = await getSessao(req);
     if (!sessao) {
       if (hasPatientAuthCredentials(req)) {
+        await registrarAcessoNegado({
+          req,
+          sessao: { cargo: "PACIENTE" as never, role: "PATIENT" },
+          rota: `/api/pacientes/${id}/exames`,
+          motivo: "Token de paciente bloqueado no registro de exames",
+          patientId: id,
+        });
         return NextResponse.json(
           {
             error:
@@ -158,6 +180,13 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     }
 
     if (!isCorpoClinicoExamesAutorizado(sessao)) {
+      await registrarAcessoNegado({
+        req,
+        sessao,
+        rota: `/api/pacientes/${id}/exames`,
+        motivo: "Registro de exames restrito ao corpo clínico",
+        patientId: id,
+      });
       return NextResponse.json(
         {
           error:
@@ -178,6 +207,7 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
             where: { id },
             select: {
               id: true,
+              fullName: true,
               organizationId: true,
               deletedAt: true,
             },
@@ -247,6 +277,24 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     });
 
     const saved = await repo.save(created);
+
+    await registrarAuditoria({
+      action: "EXAME_CREATED",
+      category: "EXAMES",
+      resourceType: "EXAME",
+      resourceId: saved.id,
+      patientId: paciente.id,
+      organizationId: paciente.organizationId,
+      sessao,
+      req,
+      summary: `Registrou lote de exames para ${paciente.fullName} (coleta ${payload.dataColeta})`,
+      metadata: {
+        dataColeta: payload.dataColeta,
+        laboratorio: payload.laboratorio || null,
+        totalParametros:
+          Object.keys(payload.valores).length + payload.examesPersonalizados.length,
+      },
+    });
 
     return NextResponse.json(
       {

@@ -33,6 +33,7 @@ import {
 } from "@/lib/db/entities";
 import { getSessao } from "@/lib/auth-session";
 import { podeAcessarDadosClinicos } from "@/lib/auth-rbac";
+import { registrarAcessoNegado, registrarAuditoria } from "@/lib/audit-logger";
 import { invalidarCacheMetricaPeso } from "@/lib/metrica-peso-eliminado";
 import { calcularIdadeBR, formatarHoraBR, getDataDiaBR, toIsoUtc } from "@/lib/date-br";
 import { consultaDescontaSaldo } from "@/lib/pacotes-faaz";
@@ -109,6 +110,13 @@ export async function GET(req: NextRequest, { params }: RouteParams) {
     }
 
     if (!podeAcessarDadosClinicos(sessao.cargo)) {
+      await registrarAcessoNegado({
+        req,
+        sessao,
+        rota: `/api/pacientes/${id}/prontuario`,
+        motivo: "Prontuário clínico restrito ao corpo médico",
+        patientId: id,
+      });
       return NextResponse.json(
         {
           error:
@@ -268,6 +276,28 @@ export async function GET(req: NextRequest, { params }: RouteParams) {
         { status: 404 },
       );
     }
+
+    const isMedicoNaoTitular =
+      sessao.cargo === "MEDICO" &&
+      Boolean(paciente.primaryDoctorId) &&
+      paciente.primaryDoctorId !== sessao.userId;
+
+    await registrarAuditoria({
+      action: "PRONTUARIO_VIEWED",
+      category: "PRONTUARIO",
+      resourceType: "PRONTUARIO",
+      resourceId: paciente.id,
+      patientId: paciente.id,
+      organizationId: paciente.organizationId,
+      sessao,
+      req,
+      summary: isMedicoNaoTitular
+        ? `Visualizou prontuário de ${paciente.fullName} (acesso por médico não-titular)`
+        : `Visualizou prontuário clínico de ${paciente.fullName}`,
+      metadata: {
+        acessoMedicoNaoTitular: isMedicoNaoTitular,
+      },
+    });
 
     const clinicianIds = Array.from(
       new Set(
@@ -592,6 +622,13 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
     }
 
     if (!podeAcessarDadosClinicos(sessao.cargo)) {
+      await registrarAcessoNegado({
+        req,
+        sessao,
+        rota: `/api/pacientes/${id}/prontuario`,
+        motivo: "Edição de prontuário restrita ao corpo médico",
+        patientId: id,
+      });
       return NextResponse.json(
         {
           error:
@@ -608,7 +645,7 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
 
     const paciente = await patientRepo.findOne({
       where: { id },
-      select: { id: true, deletedAt: true },
+      select: { id: true, fullName: true, organizationId: true, deletedAt: true },
     });
 
     if (!paciente || paciente.deletedAt) {
@@ -789,6 +826,24 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
     }
 
     invalidarCacheMetricaPeso();
+
+    await registrarAuditoria({
+      action: evolucaoSalvaId ? "EVOLUCAO_CREATED" : "EVOLUCAO_UPDATED",
+      category: "PRONTUARIO",
+      resourceType: evolucaoSalvaId ? "EVOLUCAO" : "PRONTUARIO",
+      resourceId: evolucaoSalvaId || prontuarioSalvo.id,
+      patientId: paciente.id,
+      organizationId: paciente.organizationId,
+      sessao,
+      req,
+      summary: evolucaoSalvaId
+        ? `Registrou nova evolução clínica para ${paciente.fullName}`
+        : `Atualizou ficha clínica de ${paciente.fullName}`,
+      metadata: {
+        gerouEvolucao: Boolean(evolucaoSalvaId),
+        contabilizadoNoPacote: Boolean(consultaPacoteRegistrada),
+      },
+    });
 
     const historicoAtualizado = await evolucaoRepo.find({
       where: { pacienteId: id },

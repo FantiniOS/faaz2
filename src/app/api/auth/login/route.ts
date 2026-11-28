@@ -5,6 +5,7 @@ import { withRepositoryRetry } from "@/lib/db/data-source";
 import { UserEntity } from "@/lib/db/entities";
 import { criarSessao } from "@/lib/auth-session";
 import type { Cargo } from "@/lib/auth-rbac";
+import { registrarAuditoria } from "@/lib/audit-logger";
 
 const GENERIC_AUTH_ERROR = "Usuário ou senha inválidos.";
 
@@ -80,6 +81,20 @@ export async function POST(request: Request) {
     );
 
     if (!user || !user.passwordHash) {
+      await registrarAuditoria({
+        action: "LOGIN_FAILED",
+        category: "AUTENTICACAO",
+        resourceType: "AUTH",
+        actorUsername: identifier,
+        actorName: `@${identifier}`,
+        actorRole: "DESCONHECIDO",
+        req: request,
+        summary: `Tentativa de login falhada para usuário não localizado (@${identifier})`,
+        metadata: {
+          usernameTentado: identifier,
+          motivo: "USUARIO_NAO_ENCONTRADO",
+        },
+      });
       return NextResponse.json(
         { error: GENERIC_AUTH_ERROR },
         { status: 401 },
@@ -88,6 +103,23 @@ export async function POST(request: Request) {
 
     const senhaValida = await bcrypt.compare(senha, user.passwordHash);
     if (!senhaValida) {
+      await registrarAuditoria({
+        action: "LOGIN_FAILED",
+        category: "AUTENTICACAO",
+        resourceType: "AUTH",
+        resourceId: user.id,
+        organizationId: user.organizationId,
+        actorUserId: user.id,
+        actorName: user.fullName,
+        actorUsername: user.username,
+        actorRole: user.cargo,
+        req: request,
+        summary: `Tentativa de login com senha incorreta para ${user.fullName} (@${user.username})`,
+        metadata: {
+          usernameTentado: user.username,
+          motivo: "CREDENCIAL_INVALIDA",
+        },
+      });
       return NextResponse.json(
         { error: GENERIC_AUTH_ERROR },
         { status: 401 },
@@ -109,6 +141,23 @@ export async function POST(request: Request) {
       (repo) => repo.update({ id: user.id }, { lastLoginAt: new Date() }),
       { label: "auth-login:update-last-login" },
     ).catch(() => {});
+
+    await registrarAuditoria({
+      action: "LOGIN_SUCCESS",
+      category: "AUTENTICACAO",
+      resourceType: "AUTH",
+      resourceId: user.id,
+      organizationId: user.organizationId,
+      actorUserId: user.id,
+      actorName: user.fullName,
+      actorUsername: user.username,
+      actorRole: user.cargo,
+      req: request,
+      summary: `Login realizado no painel web por ${user.fullName} (@${user.username})`,
+      metadata: {
+        canal: "WEB",
+      },
+    });
 
     return NextResponse.json({
       sucesso: true,

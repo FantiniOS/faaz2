@@ -17,6 +17,7 @@ import {
 import { logOracleRouteError } from "@/lib/db/oracle-utils";
 import { getSessao } from "@/lib/auth-session";
 import { podeGerenciarEquipe } from "@/lib/auth-rbac";
+import { registrarAcessoNegado, registrarAuditoria } from "@/lib/audit-logger";
 import {
   comporTextoSpecialtyUsuario,
   encontrarEspecialidadeCompativel,
@@ -47,10 +48,19 @@ function enriquecerMembroComEspecialidade<
  * GET /api/equipe — Lista os membros da equipe da clínica
  * Acesso: DONO_CLINICA e ADMINISTRADOR
  */
-export async function GET() {
+export async function GET(request: Request) {
   try {
-    const sessao = await getSessao();
-    if (!sessao || !podeGerenciarEquipe(sessao.cargo)) {
+    const sessao = await getSessao(request);
+    if (!sessao) {
+      return NextResponse.json({ error: "Não autenticado." }, { status: 401 });
+    }
+    if (!podeGerenciarEquipe(sessao.cargo)) {
+      await registrarAcessoNegado({
+        req: request,
+        sessao,
+        rota: "/api/equipe",
+        motivo: "Listagem de equipe restrita à Diretoria Clínica e Administradores",
+      });
       return NextResponse.json(
         {
           error:
@@ -111,8 +121,17 @@ export async function GET() {
  */
 export async function POST(request: Request) {
   try {
-    const sessao = await getSessao();
-    if (!sessao || !podeGerenciarEquipe(sessao.cargo)) {
+    const sessao = await getSessao(request);
+    if (!sessao) {
+      return NextResponse.json({ error: "Não autenticado." }, { status: 401 });
+    }
+    if (!podeGerenciarEquipe(sessao.cargo)) {
+      await registrarAcessoNegado({
+        req: request,
+        sessao,
+        rota: "/api/equipe",
+        motivo: "Cadastro de membros restrito à Diretoria Clínica e Administradores",
+      });
       return NextResponse.json(
         {
           error:
@@ -301,6 +320,21 @@ export async function POST(request: Request) {
       especialidades,
     );
 
+    await registrarAuditoria({
+      action: "TEAM_MEMBER_CREATED",
+      category: "EQUIPE",
+      resourceType: "USER",
+      resourceId: salvo.id,
+      organizationId: salvo.organizationId,
+      sessao,
+      req: request,
+      summary: `Cadastrou membro da equipe ${salvo.fullName} (@${salvo.username}) como ${salvo.cargo}`,
+      metadata: {
+        alvoUsername: salvo.username,
+        alvoCargo: salvo.cargo,
+      },
+    });
+
     return NextResponse.json({ sucesso: true, membro: novoMembro }, { status: 201 });
   } catch (error: unknown) {
     logOracleRouteError("POST /api/equipe", error);
@@ -317,8 +351,17 @@ export async function POST(request: Request) {
  */
 export async function PATCH(request: Request) {
   try {
-    const sessao = await getSessao();
-    if (!sessao || !podeGerenciarEquipe(sessao.cargo)) {
+    const sessao = await getSessao(request);
+    if (!sessao) {
+      return NextResponse.json({ error: "Não autenticado." }, { status: 401 });
+    }
+    if (!podeGerenciarEquipe(sessao.cargo)) {
+      await registrarAcessoNegado({
+        req: request,
+        sessao,
+        rota: "/api/equipe",
+        motivo: "Edição de membros restrita à Diretoria Clínica e Administradores",
+      });
       return NextResponse.json({ error: "Acesso negado." }, { status: 403 });
     }
 
@@ -450,6 +493,61 @@ export async function PATCH(request: Request) {
           console.warn("[EQUIPE/PATCH] Aviso ao sincronizar espelho MEDICOS:", err);
         });
       }
+    }
+
+    const cargoAlterado = Boolean(cargo && cargoFinal !== existente.cargo);
+    const desativado = Boolean(
+      status &&
+        (status === "REVOKED" || status === "LOCKED") &&
+        status !== existente.accountStatus,
+    );
+
+    if (cargoAlterado) {
+      await registrarAuditoria({
+        action: "TEAM_ROLE_CHANGED",
+        category: "EQUIPE",
+        resourceType: "USER",
+        resourceId: existente.id,
+        organizationId: existente.organizationId,
+        sessao,
+        req: request,
+        summary: `Alterou cargo de ${atualizado?.fullName || existente.fullName} (@${existente.username}) de ${existente.cargo} para ${cargoFinal}`,
+        metadata: {
+          alvoUsername: existente.username,
+          cargoAnterior: existente.cargo,
+          cargoNovo: cargoFinal,
+        },
+      });
+    } else if (desativado) {
+      await registrarAuditoria({
+        action: "TEAM_MEMBER_DEACTIVATED",
+        category: "EQUIPE",
+        resourceType: "USER",
+        resourceId: existente.id,
+        organizationId: existente.organizationId,
+        sessao,
+        req: request,
+        summary: `Desativou acesso de ${atualizado?.fullName || existente.fullName} (@${existente.username}) — status ${status}`,
+        metadata: {
+          alvoUsername: existente.username,
+          statusNovo: status,
+        },
+      });
+    } else {
+      await registrarAuditoria({
+        action: "TEAM_MEMBER_UPDATED",
+        category: "EQUIPE",
+        resourceType: "USER",
+        resourceId: existente.id,
+        organizationId: existente.organizationId,
+        sessao,
+        req: request,
+        summary: `Atualizou dados do membro ${atualizado?.fullName || existente.fullName} (@${existente.username})`,
+        metadata: {
+          alvoUsername: existente.username,
+          alvoCargo: cargoFinal,
+        },
+      });
     }
 
     return NextResponse.json({

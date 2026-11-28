@@ -10,6 +10,7 @@ import {
 } from "@/lib/db/entities";
 import { getSessao } from "@/lib/auth-session";
 import { podeAcessarDadosClinicos } from "@/lib/auth-rbac";
+import { registrarAcessoNegado, registrarAuditoria } from "@/lib/audit-logger";
 import {
   detectarModoPorSlots,
   parseSlotsAtivos,
@@ -69,6 +70,14 @@ export async function GET(req: NextRequest, { params }: RouteParams) {
         sessaoRole === "SECRETARIA" ||
         sessaoRole === "RECEPTIONIST")
     ) {
+      const { id: blockedId } = await params;
+      await registrarAcessoNegado({
+        req,
+        sessao,
+        rota: `/api/pacientes/${blockedId}/protocolo-glicemico`,
+        motivo: "Protocolo glicêmico restrito ao corpo médico",
+        patientId: blockedId,
+      });
       return NextResponse.json(
         {
           error: "Acesso negado (LGPD/RBAC).",
@@ -126,6 +135,14 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
       sessaoRole === "SECRETARIA" ||
       sessaoRole === "RECEPTIONIST"
     ) {
+      const { id: blockedId } = await params;
+      await registrarAcessoNegado({
+        req,
+        sessao,
+        rota: `/api/pacientes/${blockedId}/protocolo-glicemico`,
+        motivo: "Configuração de protocolo glicêmico restrita ao corpo médico",
+        patientId: blockedId,
+      });
       return NextResponse.json(
         {
           error: "Acesso negado (LGPD/RBAC).",
@@ -155,7 +172,7 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
       (repo) =>
         repo.findOne({
           where: { id, deletedAt: IsNull() },
-          select: { id: true },
+          select: { id: true, fullName: true, organizationId: true },
         }),
       { label: "protocolo-glicemico:patient-check" },
     );
@@ -264,6 +281,22 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
       },
       { label: "protocolo-glicemico:upsert" },
     );
+
+    await registrarAuditoria({
+      action: "PROTOCOLO_GLICEMICO_UPDATED",
+      category: "PRONTUARIO",
+      resourceType: "PROTOCOLO_GLICEMICO",
+      resourceId: id,
+      patientId: id,
+      organizationId: patient.organizationId || sessao.organizationId || null,
+      sessao,
+      req,
+      summary: `Atualizou protocolo glicêmico de ${patient.fullName} (modo ${saved.modo})`,
+      metadata: {
+        ativo: Boolean(saved.ativo),
+        modo: saved.modo,
+      },
+    });
 
     return NextResponse.json({
       success: true,

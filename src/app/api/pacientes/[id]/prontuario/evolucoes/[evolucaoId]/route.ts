@@ -4,10 +4,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { getRepository } from "@/lib/db/data-source";
 import {
   EvolucaoClinicaEntity,
+  PatientEntity,
   ProntuarioPacienteEntity,
 } from "@/lib/db/entities";
 import { getSessao } from "@/lib/auth-session";
 import { podeAcessarDadosClinicos, podeExcluirPacientes } from "@/lib/auth-rbac";
+import { registrarAcessoNegado, registrarAuditoria } from "@/lib/audit-logger";
 import { criarDataBR } from "@/lib/date-br";
 
 interface RouteParams {
@@ -22,13 +24,22 @@ interface RouteParams {
 export async function PUT(req: NextRequest, { params }: RouteParams) {
   try {
     const { id, evolucaoId } = await params;
-    const sessao = await getSessao();
+    const sessao = await getSessao(req);
+    if (!sessao) {
+      return NextResponse.json({ error: "Não autenticado." }, { status: 401 });
+    }
 
     if (
-      sessao &&
       !podeAcessarDadosClinicos(sessao.cargo) &&
       sessao.cargo !== "ADMINISTRADOR"
     ) {
+      await registrarAcessoNegado({
+        req,
+        sessao,
+        rota: `/api/pacientes/${id}/prontuario/evolucoes/${evolucaoId}`,
+        motivo: "Edição de evolução clínica restrita ao corpo médico",
+        patientId: id,
+      });
       return NextResponse.json(
         { error: "Acesso negado para edição de registros clínicos." },
         { status: 403 },
@@ -126,6 +137,24 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
       );
     }
 
+    const patientRepo = await getRepository(PatientEntity);
+    const pacRow = await patientRepo.findOne({
+      where: { id },
+      select: { id: true, fullName: true, organizationId: true },
+    });
+
+    await registrarAuditoria({
+      action: "EVOLUCAO_UPDATED",
+      category: "PRONTUARIO",
+      resourceType: "EVOLUCAO",
+      resourceId: evolucaoId,
+      patientId: id,
+      organizationId: pacRow?.organizationId ?? sessao.organizationId ?? null,
+      sessao,
+      req,
+      summary: `Atualizou evolução clínica de ${pacRow?.fullName || "paciente"}`,
+    });
+
     return NextResponse.json({
       success: true,
       message: "Atendimento histórico atualizado com sucesso!",
@@ -147,12 +176,22 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
  * Exclui um atendimento histórico específico.
  * Acesso Restrito: DONO_CLINICA e ADMINISTRADOR.
  */
-export async function DELETE(_req: NextRequest, { params }: RouteParams) {
+export async function DELETE(req: NextRequest, { params }: RouteParams) {
   try {
     const { id, evolucaoId } = await params;
-    const sessao = await getSessao();
+    const sessao = await getSessao(req);
+    if (!sessao) {
+      return NextResponse.json({ error: "Não autenticado." }, { status: 401 });
+    }
 
-    if (sessao && !podeExcluirPacientes(sessao.cargo)) {
+    if (!podeExcluirPacientes(sessao.cargo)) {
+      await registrarAcessoNegado({
+        req,
+        sessao,
+        rota: `/api/pacientes/${id}/prontuario/evolucoes/${evolucaoId}`,
+        motivo: "Exclusão de evolução clínica restrita à Diretoria Clínica/Administrador",
+        patientId: id,
+      });
       return NextResponse.json(
         {
           error:
@@ -175,6 +214,24 @@ export async function DELETE(_req: NextRequest, { params }: RouteParams) {
     }
 
     await evolucaoRepo.delete({ id: evolucaoId });
+
+    const patientRepo = await getRepository(PatientEntity);
+    const pacRow = await patientRepo.findOne({
+      where: { id },
+      select: { id: true, fullName: true, organizationId: true },
+    });
+
+    await registrarAuditoria({
+      action: "EVOLUCAO_DELETED",
+      category: "PRONTUARIO",
+      resourceType: "EVOLUCAO",
+      resourceId: evolucaoId,
+      patientId: id,
+      organizationId: pacRow?.organizationId ?? sessao.organizationId ?? null,
+      sessao,
+      req,
+      summary: `Excluiu evolução clínica de ${pacRow?.fullName || "paciente"}`,
+    });
 
     const historicoAtualizado = await evolucaoRepo.find({
       where: { pacienteId: id },

@@ -21,6 +21,7 @@ import {
 } from "@/lib/db/entities";
 import { getSessao } from "@/lib/auth-session";
 import { podeCadastrarPacientes, podeExcluirPacientes } from "@/lib/auth-rbac";
+import { registrarAcessoNegado, registrarAuditoria } from "@/lib/audit-logger";
 import {
   listarMedicosClinica,
   resolverUsuarioMedicoId,
@@ -473,6 +474,18 @@ export async function POST(request: Request) {
       await patientRepo.update({ id }, payloadComum);
       const pacienteAtualizado = await patientRepo.findOne({ where: { id } });
 
+      await registrarAuditoria({
+        action: "PACIENTE_UPDATED",
+        category: "PACIENTE",
+        resourceType: "PATIENT",
+        resourceId: id,
+        patientId: id,
+        organizationId: pacienteAtualizado?.organizationId || orgId || null,
+        sessao,
+        req: request,
+        summary: `Atualizou cadastro do paciente ${pacienteAtualizado?.fullName || payloadComum.fullName}`,
+      });
+
       return NextResponse.json(
         {
           sucesso: true,
@@ -504,6 +517,18 @@ export async function POST(request: Request) {
         createdBy: sessao?.userId || null,
       }),
     );
+
+    await registrarAuditoria({
+      action: "PACIENTE_CREATED",
+      category: "PACIENTE",
+      resourceType: "PATIENT",
+      resourceId: novoPaciente.id,
+      patientId: novoPaciente.id,
+      organizationId: novoPaciente.organizationId,
+      sessao,
+      req: request,
+      summary: `Cadastrou novo paciente ${novoPaciente.fullName} (${novoPaciente.recordCode})`,
+    });
 
     return NextResponse.json(
       {
@@ -551,8 +576,18 @@ export async function DELETE(request: Request) {
       );
     }
 
-    const sessao = await getSessao();
-    if (!sessao || !podeExcluirPacientes(sessao.cargo)) {
+    const sessao = await getSessao(request);
+    if (!sessao) {
+      return NextResponse.json({ error: "Não autenticado." }, { status: 401 });
+    }
+    if (!podeExcluirPacientes(sessao.cargo)) {
+      await registrarAcessoNegado({
+        req: request,
+        sessao,
+        rota: "/api/pacientes",
+        motivo: "Exclusão de paciente restrita à Diretoria Clínica/Administrador",
+        patientId: id,
+      });
       return NextResponse.json(
         {
           error:
@@ -566,7 +601,7 @@ export async function DELETE(request: Request) {
     const patientRepo = await getRepository(PatientEntity);
     const paciente = await patientRepo.findOne({
       where: { id },
-      select: { id: true, cpf: true, recordCode: true, fullName: true },
+      select: { id: true, cpf: true, recordCode: true, fullName: true, organizationId: true },
     });
 
     if (!paciente) {
@@ -589,6 +624,18 @@ export async function DELETE(request: Request) {
         pacienteId: In(idsVinculados),
       });
       await manager.getRepository(PatientEntity).delete({ id });
+    });
+
+    await registrarAuditoria({
+      action: "PACIENTE_DELETED",
+      category: "PACIENTE",
+      resourceType: "PATIENT",
+      resourceId: paciente.id,
+      patientId: null,
+      organizationId: paciente.organizationId || sessao.organizationId || null,
+      sessao,
+      req: request,
+      summary: `Excluiu cadastro do paciente ${paciente.fullName} (${paciente.recordCode || paciente.id})`,
     });
 
     return NextResponse.json({

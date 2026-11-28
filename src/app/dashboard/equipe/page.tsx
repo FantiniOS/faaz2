@@ -26,10 +26,12 @@ import {
   Check,
   Database,
   UploadCloud,
+  ShieldCheck,
 } from "lucide-react";
 import { TopMenu } from "@/components/TopMenu";
 import { ExportacaoClinicaTab } from "@/components/ExportacaoClinicaTab";
 import { ImportacaoIClinicTab } from "@/components/ImportacaoIClinicTab";
+import { AuditoriaClinicaTab } from "@/components/AuditoriaClinicaTab";
 import { isDonoClinica } from "@/lib/auth-rbac";
 import { formatarDataBR } from "@/lib/date-br";
 import { invalidateClientCache } from "@/lib/client-swr-cache";
@@ -109,7 +111,7 @@ const statusConfig: Record<string, { label: string; cor: string }> = {
 export default function EquipePage() {
   const router = useRouter();
   const [abaAtiva, setAbaAtiva] = useState<
-    "equipe" | "especialidades" | "exportacao" | "importacao"
+    "equipe" | "especialidades" | "exportacao" | "importacao" | "auditoria"
   >("equipe");
   const [isDiretoriaClinica, setIsDiretoriaClinica] = useState(false);
 
@@ -549,7 +551,9 @@ export default function EquipePage() {
                       ? `${especialidadesAtivas.length} ${especialidadesAtivas.length === 1 ? "ativa" : "ativas"}`
                       : abaAtiva === "exportacao"
                         ? "Portabilidade LGPD"
-                        : "Migração iClinic"}
+                        : abaAtiva === "importacao"
+                          ? "Migração iClinic"
+                          : "Auditoria LGPD & CFM"}
                 </span>
               </div>
               <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight">
@@ -557,7 +561,7 @@ export default function EquipePage() {
               </h1>
               <p className="text-xs text-slate-500 font-medium">
                 {isDiretoriaClinica
-                  ? "Gerencie os acessos da equipe, as especialidades da Agenda, a exportação completa (LGPD) e a importação do iClinic."
+                  ? "Gerencie os acessos da equipe, especialidades, portabilidade LGPD, migração iClinic e a trilha de auditoria."
                   : "Gerencie os acessos da equipe e as especialidades atendidas na Agenda."}
               </p>
             </div>
@@ -683,6 +687,31 @@ export default function EquipePage() {
                   }`}
                 >
                   CSV/ZIP
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setAbaAtiva("auditoria");
+                  setMensagem(null);
+                }}
+                className={`inline-flex items-center gap-2 px-4 py-2.5 text-xs sm:text-sm font-bold border-b-2 transition-colors cursor-pointer -mb-px whitespace-nowrap ${
+                  abaAtiva === "auditoria"
+                    ? "border-emerald-600 text-emerald-700"
+                    : "border-transparent text-slate-500 hover:text-slate-800"
+                }`}
+              >
+                <ShieldCheck className="w-4 h-4" />
+                <span>Auditoria de Acessos</span>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${
+                    abaAtiva === "auditoria"
+                      ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                      : "bg-slate-100 text-slate-500"
+                  }`}
+                >
+                  LGPD
                 </span>
               </button>
             </>
@@ -1152,6 +1181,11 @@ export default function EquipePage() {
         {/* ==================== ABA 4: IMPORTAR DO ICLINIC ==================== */}
         {abaAtiva === "importacao" && isDiretoriaClinica && (
           <ImportacaoIClinicTab />
+        )}
+
+        {/* ==================== ABA 5: AUDITORIA DE ACESSOS LGPD (SOMENTE DIRETORIA) ==================== */}
+        {abaAtiva === "auditoria" && isDiretoriaClinica && (
+          <AuditoriaClinicaTab />
         )}
       </main>
 

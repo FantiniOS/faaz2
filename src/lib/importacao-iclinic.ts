@@ -26,6 +26,7 @@ import {
 } from "@/lib/db/entities";
 import type { UserSessionPayload } from "@/lib/auth-rbac";
 import { criarDataBR, formatarDataBR, formatarDataHoraBR } from "@/lib/date-br";
+import { registrarAuditoria } from "@/lib/audit-logger";
 import {
   buscarUsuarioMedicoAtivo,
   garantirEspelhoMedicoAgenda,
@@ -2176,44 +2177,19 @@ export async function executarImportacaoIClinic(params: {
     ...auditMetadata,
   });
 
-  try {
-    const ds = await getDataSource();
-    const auditId = crypto.randomUUID();
-    const ipHash = params.clientIp
-      ? crypto.createHash("sha256").update(params.clientIp).digest("hex")
-      : null;
-    const ua = (params.userAgent || "").slice(0, 255) || null;
-    const actorUserId = params.sessao.userId || null;
-
-    await ds.query(
-      `INSERT INTO AUDIT_LOGS (
-         ID, ORGANIZATION_ID, ACTOR_USER_ID, ACTOR_ROLE, ACTION_TYPE, CATEGORY,
-         TARGET_ENTITY, TARGET_ENTITY_ID, PATIENT_ID, SEVERITY,
-         METADATA_SANITIZED, IP_HASH, USER_AGENT, CREATED_BY, UPDATED_BY
-       ) VALUES (
-         :1, :2, :3, :4, 'ICLINIC_DATA_IMPORT', 'MEDICAL_RECORD',
-         'ORGANIZATION', :5, NULL, 'HIGH',
-         :6, :7, :8, :9, :10
-       )`,
-      [
-        auditId,
-        orgId,
-        actorUserId,
-        (params.sessao.cargo || params.sessao.role || "DONO_CLINICA").slice(
-          0,
-          40,
-        ),
-        orgId,
-        JSON.stringify(auditMetadata),
-        ipHash,
-        ua,
-        actorUserId,
-        actorUserId,
-      ],
-    );
-  } catch (err) {
-    console.warn("[AUDIT][IMPORTACAO_ICLINIC] Falha ao gravar em AUDIT_LOGS:", err);
-  }
+  await registrarAuditoria({
+    action: "ICLINIC_DATA_IMPORT",
+    category: "PORTABILIDADE",
+    resourceType: "ORGANIZATION",
+    resourceId: orgId,
+    organizationId: orgId,
+    sessao: params.sessao,
+    clientIp: params.clientIp ?? null,
+    userAgent: params.userAgent ?? null,
+    severity: "HIGH",
+    summary: `Importou dados do iClinic (${totais.pacientesCriados} paciente(s) criado(s), ${totais.pacientesReaproveitados} reaproveitado(s), ${totais.consultasCriadas} evolução(ões), ${totais.agendamentosCriados} agendamento(s))`,
+    metadata: auditMetadata,
+  });
 
   return {
     sucesso: true,

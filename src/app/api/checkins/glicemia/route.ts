@@ -10,6 +10,8 @@ import {
   RegistroInsulinaEntity,
 } from "@/lib/db/entities";
 import { getSessao } from "@/lib/auth-session";
+import { podeAcessarDadosClinicos } from "@/lib/auth-rbac";
+import { registrarAcessoNegado, registrarAuditoria } from "@/lib/audit-logger";
 import {
   formatarHoraBR,
   getDataDiaBR,
@@ -251,12 +253,23 @@ export async function POST(req: NextRequest) {
       };
     }
 
+    const sessaoPost = await getSessao(req);
+    if (sessaoPost && !podeAcessarDadosClinicos(sessaoPost.cargo)) {
+      await registrarAcessoNegado({
+        req,
+        sessao: sessaoPost,
+        rota: "/api/checkins/glicemia",
+        motivo: "Registro clínico de glicemia restrito ao corpo médico",
+      });
+      return NextResponse.json({ error: "Acesso negado." }, { status: 403 });
+    }
+
     const pacienteRow = await withRepositoryRetry(
       PatientEntity,
       (repo) =>
         repo.findOne({
           where: { id: validPacienteId },
-          select: { id: true, fullName: true, socialName: true },
+          select: { id: true, fullName: true, socialName: true, organizationId: true },
         }),
       { label: "checkins-glicemia:paciente-nome" },
     );
@@ -264,6 +277,25 @@ export async function POST(req: NextRequest) {
     const isCritico = valor < 70 || valor > 180;
     const pacienteNome =
       pacienteRow?.socialName || pacienteRow?.fullName || "Paciente";
+
+    if (sessaoPost) {
+      await registrarAuditoria({
+        action: "GLICEMIA_CREATED",
+        category: "PRONTUARIO",
+        resourceType: "GLICEMIA",
+        resourceId: salvo.id,
+        patientId: validPacienteId,
+        organizationId:
+          pacienteRow?.organizationId || sessaoPost.organizationId || null,
+        sessao: sessaoPost,
+        req,
+        summary: `Registrou medição glicêmica (${salvo.valor} mg/dL) para ${pacienteNome}`,
+        metadata: {
+          momento: salvo.momentoClinico || salvo.momento,
+          isCritico,
+        },
+      });
+    }
 
     return NextResponse.json(
       {
@@ -309,7 +341,7 @@ export async function POST(req: NextRequest) {
 
 export async function GET(req: NextRequest) {
   try {
-    const sessao = await getSessao();
+    const sessao = await getSessao(req);
     const sessaoRole = (sessao as { role?: string } | null)?.role;
     if (
       sessao &&
@@ -317,6 +349,12 @@ export async function GET(req: NextRequest) {
         sessaoRole === "SECRETARIA" ||
         sessaoRole === "RECEPTIONIST")
     ) {
+      await registrarAcessoNegado({
+        req,
+        sessao,
+        rota: "/api/checkins/glicemia",
+        motivo: "Consulta clínica de glicemia restrita ao corpo médico",
+      });
       return NextResponse.json(
         {
           error: "Acesso Negado (LGPD/RBAC)",

@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { jwtVerify } from "jose";
+import { registrarAcessoNegado } from "@/lib/audit-logger";
 
 const JWT_SECRET = new TextEncoder().encode(
   process.env.JWT_SECRET || "endoc-faaz-secret-dev-key-change-in-prod-2024"
@@ -40,6 +41,10 @@ async function extrairSessao(request: NextRequest) {
       cargo: payload.cargo as string,
       role: typeof payload.role === "string" ? payload.role : undefined,
       email: payload.email as string,
+      organizationId:
+        typeof payload.organizationId === "string"
+          ? payload.organizationId
+          : undefined,
     };
   } catch {
     return null;
@@ -73,6 +78,41 @@ export async function proxy(request: NextRequest) {
   // 2. Extrai e valida sessão JWT real
   const sessao = await extrairSessao(request);
 
+  // 2.5. PROTEÇÃO ESTRITA EM PROFUNDIDADE PARA /api/clinica/auditoria (SOMENTE DIRETORIA CLÍNICA)
+  if (sessao && pathname.startsWith("/api/clinica/auditoria")) {
+    const cargoNorm = (sessao.cargo || "").trim().toUpperCase();
+    const roleNorm = (sessao.role || "").trim().toUpperCase();
+    const isDiretoria =
+      (cargoNorm === "DONO_CLINICA" || cargoNorm === "CLINIC_ADMIN") &&
+      (roleNorm === "DONO_CLINICA" || roleNorm === "CLINIC_ADMIN" || !roleNorm);
+
+    if (!isDiretoria) {
+      await registrarAcessoNegado({
+        req: request,
+        sessao: {
+          userId: sessao.userId,
+          nome: sessao.nome,
+          cargo: sessao.cargo as never,
+          role: sessao.role,
+          email: sessao.email,
+          organizationId: sessao.organizationId,
+        },
+        rota: pathname,
+        motivo: "Acesso à Auditoria LGPD restrito à Diretoria Clínica",
+      });
+      return NextResponse.json(
+        {
+          error:
+            "Acesso Negado (LGPD/RBAC). A trilha de Auditoria de Acessos é exclusiva da Diretoria Clínica.",
+          bloqueado: true,
+          cargoAtual: sessao.cargo || sessao.role || "DESCONHECIDO",
+          cargosAutorizados: ["DONO_CLINICA", "CLINIC_ADMIN"],
+        },
+        { status: 403 },
+      );
+    }
+  }
+
   // 3. BLOQUEIO RIGOROSO DE DADOS CLÍNICOS PARA O PERFIL DE SECRETÁRIA (LGPD e RBAC)
   const isSecretaria =
     sessao?.cargo === "SECRETARIA" ||
@@ -97,6 +137,20 @@ export async function proxy(request: NextRequest) {
       pathname.includes("/mapa-glicemico");
 
     if (isRotaClinica) {
+      await registrarAcessoNegado({
+        req: request,
+        sessao: {
+          userId: sessao.userId,
+          nome: sessao.nome,
+          cargo: sessao.cargo as never,
+          role: sessao.role,
+          email: sessao.email,
+          organizationId: sessao.organizationId,
+        },
+        rota: pathname,
+        motivo: "Perfil Secretária bloqueado de acessar rota clínica/sigilosa",
+      });
+
       if (pathname.startsWith("/api/")) {
         return NextResponse.json(
           {
@@ -216,9 +270,17 @@ export async function proxy(request: NextRequest) {
         Boolean(request.headers.get("authorization")?.trim().toLowerCase().startsWith("bearer ")) ||
         Boolean(request.headers.get("paciente-id")?.trim());
       if (
-        (pathname.includes("/exames") || pathname.includes("/exportar-lgpd")) &&
+        (pathname.includes("/exames") ||
+          pathname.includes("/exportar-lgpd") ||
+          pathname.startsWith("/api/clinica/auditoria")) &&
         hasPatientCreds
       ) {
+        await registrarAcessoNegado({
+          req: request,
+          sessao: { cargo: "PACIENTE" as never, role: "PATIENT" },
+          rota: pathname,
+          motivo: "Credencial de paciente bloqueada em rota restrita clínica/diretoria",
+        });
         return NextResponse.json(
           {
             error:

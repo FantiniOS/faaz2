@@ -22,6 +22,7 @@ import {
 } from "@/lib/db/entities";
 import { getSessao } from "@/lib/auth-session";
 import { podeAcessarDadosClinicos } from "@/lib/auth-rbac";
+import { registrarAcessoNegado, registrarAuditoria } from "@/lib/audit-logger";
 import { resolverMedicoResponsavel } from "@/lib/medico-responsavel";
 
 interface RouteParams {
@@ -97,13 +98,20 @@ async function carregarPlanoCompleto(pacienteId: string) {
  * Retorna o plano alimentar ativo com Variações, Refeições (opcional/observacoes),
  * Itens (unidade/medidaCaseira) e Substituições prescritas 1:N com thumbnailUrl.
  */
-export async function GET(_req: NextRequest, { params }: RouteParams) {
+export async function GET(req: NextRequest, { params }: RouteParams) {
   const reqStart = performance.now();
   try {
     const { id } = await params;
-    const sessao = await getSessao();
+    const sessao = await getSessao(req);
 
     if (sessao && !podeAcessarDadosClinicos(sessao.cargo)) {
+      await registrarAcessoNegado({
+        req,
+        sessao,
+        rota: `/api/pacientes/${id}/dieta`,
+        motivo: "Consulta de dieta restrita ao corpo clínico",
+        patientId: id,
+      });
       return NextResponse.json(
         {
           error: "Acesso negado. A aba Dieta é restrita ao corpo médico.",
@@ -460,6 +468,13 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
     const sessao = await getSessao();
 
     if (sessao && !podeAcessarDadosClinicos(sessao.cargo)) {
+      await registrarAcessoNegado({
+        req,
+        sessao,
+        rota: `/api/pacientes/${id}/dieta`,
+        motivo: "Alteração de dieta restrita ao corpo clínico",
+        patientId: id,
+      });
       return NextResponse.json(
         { error: "Acesso negado. Ação restrita a médicos." },
         { status: 403 },
@@ -626,6 +641,18 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
         };
       });
 
+      await registrarAuditoria({
+        action: "DIETA_CREATED",
+        category: "DIETA",
+        resourceType: "DIETA",
+        resourceId: novaVariacao?.id ?? null,
+        patientId: id,
+        sessao,
+        req,
+        summary: `Criou variação de plano alimentar (${String(nome).trim()})`,
+        metadata: { acao: "criar_variacao" },
+      });
+
       return NextResponse.json({
         sucesso: true,
         variacao: novaVariacao,
@@ -685,6 +712,18 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
           observacoes: observacoes ? String(observacoes).trim() : null,
         }),
       );
+
+      await registrarAuditoria({
+        action: "DIETA_CREATED",
+        category: "DIETA",
+        resourceType: "DIETA",
+        resourceId: criada.id,
+        patientId: id,
+        sessao,
+        req,
+        summary: `Adicionou refeição "${criada.nome}" ao plano alimentar`,
+        metadata: { acao: "criar_refeicao" },
+      });
 
       return NextResponse.json(
         {
@@ -948,6 +987,18 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
       },
     };
 
+    await registrarAuditoria({
+      action: "DIETA_CREATED",
+      category: "DIETA",
+      resourceType: "DIETA",
+      resourceId: novoItem.id,
+      patientId: id,
+      sessao,
+      req,
+      summary: `Adicionou alimento "${alim?.nome || "item"}" à dieta do paciente`,
+      metadata: { acao: "adicionar_item" },
+    });
+
     return NextResponse.json({
       sucesso: true,
       item: itemFormatado,
@@ -971,6 +1022,13 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
     const sessao = await getSessao();
 
     if (sessao && !podeAcessarDadosClinicos(sessao.cargo)) {
+      await registrarAcessoNegado({
+        req,
+        sessao,
+        rota: `/api/pacientes/${id}/dieta`,
+        motivo: "Alteração de dieta restrita ao corpo clínico",
+        patientId: id,
+      });
       return NextResponse.json(
         { error: "Acesso negado. Ação restrita a médicos." },
         { status: 403 },
@@ -1294,6 +1352,21 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
         { label: "dieta:sincronizar_variacao" },
       );
 
+      await registrarAuditoria({
+        action: "DIETA_UPDATED",
+        category: "DIETA",
+        resourceType: "DIETA",
+        resourceId: variacaoId,
+        patientId: id,
+        sessao,
+        req,
+        summary: `Atualizou plano alimentar e refeições do paciente`,
+        metadata: {
+          acao: "sincronizar_variacao",
+          totalRefeicoes: incomingRefeicoes.length,
+        },
+      });
+
       return NextResponse.json({ sucesso: true });
     }
 
@@ -1332,6 +1405,18 @@ export async function PUT(req: NextRequest, { params }: RouteParams) {
       }
 
       const planoAtualizado = await planoRepo.save(planoExistente);
+
+      await registrarAuditoria({
+        action: "DIETA_UPDATED",
+        category: "DIETA",
+        resourceType: "DIETA",
+        resourceId: planoAtualizado.id,
+        patientId: id,
+        sessao,
+        req,
+        summary: `Atualizou título/dados do plano alimentar ("${planoAtualizado.titulo}")`,
+        metadata: { acao: "atualizar_plano" },
+      });
 
       return NextResponse.json({
         sucesso: true,
@@ -1599,6 +1684,13 @@ export async function DELETE(req: NextRequest, { params }: RouteParams) {
     const sessao = await getSessao();
 
     if (sessao && !podeAcessarDadosClinicos(sessao.cargo)) {
+      await registrarAcessoNegado({
+        req,
+        sessao,
+        rota: `/api/pacientes/${id}/dieta`,
+        motivo: "Alteração de dieta restrita ao corpo clínico",
+        patientId: id,
+      });
       return NextResponse.json(
         { error: "Acesso negado. Ação restrita a médicos." },
         { status: 403 },
@@ -1659,6 +1751,16 @@ export async function DELETE(req: NextRequest, { params }: RouteParams) {
       }
 
       await refeicaoRepo.delete({ id: refeicao.id });
+      await registrarAuditoria({
+        action: "DIETA_DELETED",
+        category: "DIETA",
+        resourceType: "DIETA",
+        resourceId: refeicao.id,
+        patientId: id,
+        sessao,
+        req,
+        summary: `Removeu refeição "${refeicao.nome}" do plano alimentar`,
+      });
       return NextResponse.json({
         sucesso: true,
         removidaRefeicaoId: refeicao.id,
@@ -1694,6 +1796,16 @@ export async function DELETE(req: NextRequest, { params }: RouteParams) {
       }
 
       await variacaoRepo.delete({ id: variacao.id });
+      await registrarAuditoria({
+        action: "DIETA_DELETED",
+        category: "DIETA",
+        resourceType: "DIETA",
+        resourceId: variacao.id,
+        patientId: id,
+        sessao,
+        req,
+        summary: `Removeu variação "${variacao.nome}" do plano alimentar`,
+      });
       return NextResponse.json({
         sucesso: true,
         removidoVariacaoId: variacao.id,
@@ -1703,6 +1815,16 @@ export async function DELETE(req: NextRequest, { params }: RouteParams) {
     if (itemId) {
       const itemRepo = await getRepository(ItemRefeicaoEntity);
       await itemRepo.delete({ id: itemId });
+      await registrarAuditoria({
+        action: "DIETA_DELETED",
+        category: "DIETA",
+        resourceType: "DIETA",
+        resourceId: itemId,
+        patientId: id,
+        sessao,
+        req,
+        summary: `Removeu item alimentar do plano do paciente`,
+      });
       return NextResponse.json({ sucesso: true, removidoId: itemId });
     }
 
