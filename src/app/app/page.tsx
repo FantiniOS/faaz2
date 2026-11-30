@@ -20,9 +20,10 @@ import {
   User,
   Sparkles,
   ShieldCheck,
-  Plus,
+  HelpCircle,
 } from "lucide-react";
 import { mockPatientHome } from "@/mocks/patientHome";
+import { FaqPacienteModal } from "@/components/FaqPacienteModal";
 
 export default function PatientAppDashboard() {
   const [aguaAtual, setAguaAtual] = useState(mockPatientHome.metasHoje.agua.atual);
@@ -46,6 +47,7 @@ export default function PatientAppDashboard() {
   const [qualidadeSonoModal, setQualidadeSonoModal] = useState<string>("BOM");
   const [obsSonoModal, setObsSonoModal] = useState<string>("");
   const [isSalvandoSono, setIsSalvandoSono] = useState(false);
+  const [isFaqModalOpen, setIsFaqModalOpen] = useState(false);
 
   useEffect(() => {
     async function carregarDados() {
@@ -146,6 +148,15 @@ export default function PatientAppDashboard() {
           </div>
 
           <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setIsFaqModalOpen(true)}
+              className="w-8 h-8 rounded-full bg-teal-50 hover:bg-teal-100 border border-teal-200 flex items-center justify-center text-teal-700 transition-colors cursor-pointer"
+              title="Ajuda e Dúvidas Frequentes"
+              aria-label="Ajuda e Dúvidas Frequentes"
+            >
+              <HelpCircle className="w-4 h-4" />
+            </button>
             <span className="cl-badge-emerald px-2 py-0.5 text-[10px]">
               <ShieldCheck className="w-3 h-3 text-emerald-600" />
               Ativo
@@ -374,6 +385,34 @@ export default function PatientAppDashboard() {
               })}
             </div>
           </div>
+
+          {/* CARD DESTACADO: AJUDA E DÚVIDAS FREQUENTES (FAQ DO PACIENTE) */}
+          <button
+            type="button"
+            onClick={() => setIsFaqModalOpen(true)}
+            className="w-full p-4 rounded-2xl bg-teal-50/90 hover:bg-teal-50 border border-teal-300 flex items-center justify-between gap-3 text-left shadow-2xs transition-all cursor-pointer"
+          >
+            <div className="flex items-center gap-3 min-w-0">
+              <div className="w-10 h-10 rounded-xl bg-white border border-teal-200 flex items-center justify-center text-teal-700 shrink-0">
+                <HelpCircle className="w-5 h-5" />
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs font-extrabold text-slate-900">
+                    Ajuda e Dúvidas Frequentes
+                  </span>
+                  <span className="px-1.5 py-0.5 rounded-full bg-teal-700 text-white text-[9px] font-extrabold uppercase">
+                    FAQ
+                  </span>
+                </div>
+                <span className="text-[11px] text-teal-900 block leading-snug mt-0.5">
+                  Acesso com CPF, instalação (PWA), sigilo, check-ins, sono,
+                  dieta e WhatsApp da recepção.
+                </span>
+              </div>
+            </div>
+            <ChevronRight className="w-4 h-4 text-teal-700 shrink-0" />
+          </button>
         </main>
 
         {/* MODAL INTERATIVO DE CHECK-IN DE SONO */}
@@ -490,6 +529,12 @@ export default function PatientAppDashboard() {
             </div>
           </div>
         )}
+
+        {/* MODAL FAQ DO PACIENTE */}
+        <FaqPacienteModal
+          isOpen={isFaqModalOpen}
+          onClose={() => setIsFaqModalOpen(false)}
+        />
 
         {/* ======================================================== */}
         {/* 3. BARRA DE NAVEGAÇÃO INFERIOR FIXA */}

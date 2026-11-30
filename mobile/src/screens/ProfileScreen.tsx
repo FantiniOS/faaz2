@@ -49,7 +49,7 @@ import {
 import { StandardHeader } from "../components/StandardHeader";
 import { BottomTabBar, MainTabKey } from "../components/BottomTabBar";
 import { TermosPrivacidadeModal } from "../components/TermosPrivacidadeModal";
-import { FAQ_PACIENTE_FAAZ } from "../constants/faqPaciente";
+import { FaqPacienteModal } from "../components/FaqPacienteModal";
 import {
   api,
   resolveAssetUrl,
@@ -219,9 +219,7 @@ export function ProfileScreen({
   const [erroContato, setErroContato] = useState<string | null>(null);
   const [contatoToast, setContatoToast] = useState<string | null>(null);
   const [isTermosModalOpen, setIsTermosModalOpen] = useState<boolean>(false);
-  const [faqAbertoId, setFaqAbertoId] = useState<string | null>(
-    FAQ_PACIENTE_FAAZ[0]?.id ?? null
-  );
+  const [isFaqModalOpen, setIsFaqModalOpen] = useState<boolean>(false);
   const inFlightRef = useRef<boolean>(false);
 
   const nomeExibicao = formatNomeTitleCase(
@@ -918,7 +916,39 @@ export function ProfileScreen({
         </View>
 
         {/* ============================================================ */}
-        {/* 2. CARD PROTOCOLO CLÍNICO (OBJETIVO + MEDICAÇÕES)            */}
+        {/* 2. CARD DESTACADO: AJUDA E DÚVIDAS FREQUENTES (MODAL FAQ)    */}
+        {/* ============================================================ */}
+        <TouchableOpacity
+          activeOpacity={0.84}
+          onPress={() => setIsFaqModalOpen(true)}
+          style={styles.faqHighlightCard}
+          accessibilityRole="button"
+          accessibilityLabel="Abrir Ajuda e Dúvidas Frequentes"
+        >
+          <View style={styles.faqHighlightLeft}>
+            <View style={styles.faqHighlightIconBox}>
+              <HelpCircle size={20} color="#0f766e" />
+            </View>
+            <View style={styles.faqHighlightTextCol}>
+              <View style={styles.faqHighlightTitleRow}>
+                <Text style={styles.faqHighlightTitle}>
+                  Ajuda e Dúvidas Frequentes
+                </Text>
+                <View style={styles.faqHighlightBadge}>
+                  <Text style={styles.faqHighlightBadgeText}>FAQ</Text>
+                </View>
+              </View>
+              <Text style={styles.faqHighlightSub}>
+                Acesso com CPF, instalação (PWA), sigilo clínico, check-ins,
+                sono, dieta e WhatsApp da recepção.
+              </Text>
+            </View>
+          </View>
+          <ChevronRight size={18} color="#0f766e" />
+        </TouchableOpacity>
+
+        {/* ============================================================ */}
+        {/* 3. CARD PROTOCOLO CLÍNICO (OBJETIVO + MEDICAÇÕES)            */}
         {/* ============================================================ */}
         <View style={styles.card}>
           <View style={styles.cardHeaderRow}>
@@ -1166,89 +1196,6 @@ export function ProfileScreen({
               </Text>
             )}
           </View>
-        </View>
-
-        {/* ============================================================ */}
-        {/* 3. DÚVIDAS FREQUENTES DO PACIENTE (FAQ LOCAL, SEM IA)        */}
-        {/* ============================================================ */}
-        <View style={styles.card}>
-          <View style={styles.cardHeaderRow}>
-            <View style={styles.cardTitleGroup}>
-              <View style={[styles.iconBox, { backgroundColor: "#eef2ff" }]}>
-                <HelpCircle size={16} color="#4338ca" />
-              </View>
-              <View style={[styles.cardTitleTextCol, { paddingRight: 8 }]}>
-                <Text style={styles.cardTitle}>Dúvidas Frequentes (FAQ)</Text>
-                <Text style={styles.cardSubtitle}>
-                  Guia rápido sobre acesso, sigilo e uso do app
-                </Text>
-              </View>
-            </View>
-          </View>
-
-          <View style={styles.faqList}>
-            {FAQ_PACIENTE_FAAZ.map((item, idx) => {
-              const aberto = faqAbertoId === item.id;
-              const isLast = idx === FAQ_PACIENTE_FAAZ.length - 1;
-              return (
-                <View
-                  key={item.id}
-                  style={[
-                    styles.faqItem,
-                    aberto && styles.faqItemOpen,
-                    isLast && !aberto && { borderBottomWidth: 0 },
-                  ]}
-                >
-                  <TouchableOpacity
-                    activeOpacity={0.78}
-                    onPress={() =>
-                      setFaqAbertoId((prev) => (prev === item.id ? null : item.id))
-                    }
-                    style={styles.faqQuestionRow}
-                  >
-                    <View style={styles.faqQuestionLeft}>
-                      <View
-                        style={[
-                          styles.faqCategoryPill,
-                          { backgroundColor: item.corBg },
-                        ]}
-                      >
-                        <Text
-                          style={[
-                            styles.faqCategoryText,
-                            { color: item.corTexto },
-                          ]}
-                        >
-                          {item.categoria}
-                        </Text>
-                      </View>
-                      <Text style={styles.faqQuestionText}>{item.pergunta}</Text>
-                    </View>
-                    {aberto ? (
-                      <ChevronUp size={16} color="#0f766e" />
-                    ) : (
-                      <ChevronDown size={16} color="#64748b" />
-                    )}
-                  </TouchableOpacity>
-
-                  {aberto ? (
-                    <Text style={styles.faqAnswerText}>{item.resposta}</Text>
-                  ) : null}
-                </View>
-              );
-            })}
-          </View>
-
-          <TouchableOpacity
-            activeOpacity={0.82}
-            onPress={handleOpenWhatsApp}
-            style={styles.faqWhatsappBtn}
-          >
-            <MessageCircle size={15} color="#0f766e" />
-            <Text style={styles.faqWhatsappBtnText}>
-              Precisa de ajuda? Falar com a recepção no WhatsApp
-            </Text>
-          </TouchableOpacity>
         </View>
 
         {/* ============================================================ */}
@@ -1563,6 +1510,15 @@ export function ProfileScreen({
         topInset={insets.top}
         bottomInset={insets.bottom}
         onClose={() => setIsTermosModalOpen(false)}
+      />
+
+      {/* MODAL DE AJUDA E DÚVIDAS FREQUENTES (FAQ LOCAL DO PACIENTE) */}
+      <FaqPacienteModal
+        visible={isFaqModalOpen}
+        topInset={insets.top}
+        bottomInset={insets.bottom}
+        onClose={() => setIsFaqModalOpen(false)}
+        onOpenWhatsApp={() => void handleOpenWhatsApp()}
       />
 
       {/* BARRA INFERIOR UNIFICADA */}
@@ -2108,73 +2064,73 @@ const styles = StyleSheet.create({
     fontWeight: "700",
     color: "#be123c",
   },
-  faqList: {
-    gap: 8,
-  },
-  faqItem: {
-    backgroundColor: "#f8fafc",
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: "#e2e8f0",
-    paddingHorizontal: 12,
-    paddingVertical: 10,
-  },
-  faqItemOpen: {
-    backgroundColor: "#ffffff",
-    borderColor: "#99f6e4",
-  },
-  faqQuestionRow: {
+  faqHighlightCard: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    gap: 10,
+    gap: 12,
+    backgroundColor: "#f0fdfa",
+    borderRadius: 18,
+    padding: 15,
+    borderWidth: 1.5,
+    borderColor: "#5eead4",
+    shadowColor: "#0f766e",
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.08,
+    shadowRadius: 8,
+    elevation: 2,
   },
-  faqQuestionLeft: {
+  faqHighlightLeft: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 12,
     flex: 1,
-    gap: 5,
+    minWidth: 0,
   },
-  faqCategoryPill: {
-    alignSelf: "flex-start",
-    paddingHorizontal: 8,
+  faqHighlightIconBox: {
+    width: 42,
+    height: 42,
+    borderRadius: 13,
+    backgroundColor: "#ffffff",
+    borderWidth: 1,
+    borderColor: "#99f6e4",
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+  },
+  faqHighlightTextCol: {
+    flex: 1,
+    minWidth: 0,
+    gap: 3,
+  },
+  faqHighlightTitleRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    flexWrap: "wrap",
+    gap: 6,
+  },
+  faqHighlightTitle: {
+    fontSize: 14.5,
+    fontWeight: "800",
+    color: "#0f172a",
+  },
+  faqHighlightBadge: {
+    backgroundColor: "#0f766e",
+    paddingHorizontal: 7,
     paddingVertical: 2,
     borderRadius: 999,
   },
-  faqCategoryText: {
-    fontSize: 10,
-    fontWeight: "700",
-    letterSpacing: 0.2,
+  faqHighlightBadgeText: {
+    fontSize: 9.5,
+    fontWeight: "800",
+    color: "#ffffff",
+    letterSpacing: 0.4,
   },
-  faqQuestionText: {
-    fontSize: 13,
-    fontWeight: "700",
-    color: "#0f172a",
-    lineHeight: 18,
-  },
-  faqAnswerText: {
-    fontSize: 12.5,
-    color: "#334155",
-    lineHeight: 19,
-    marginTop: 9,
-    paddingTop: 9,
-    borderTopWidth: 1,
-    borderTopColor: "#f1f5f9",
-  },
-  faqWhatsappBtn: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 7,
-    backgroundColor: "#f0fdfa",
-    borderWidth: 1,
-    borderColor: "#99f6e4",
-    borderRadius: 12,
-    paddingVertical: 11,
-    paddingHorizontal: 12,
-  },
-  faqWhatsappBtnText: {
-    fontSize: 12.5,
-    fontWeight: "700",
-    color: "#0f766e",
+  faqHighlightSub: {
+    fontSize: 12,
+    color: "#115e59",
+    lineHeight: 17,
+    fontWeight: "500",
   },
   pacoteTrackBlock: {
     backgroundColor: "#f8fafc",

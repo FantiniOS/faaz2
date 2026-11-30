@@ -14,6 +14,7 @@ import {
   AlertCircle,
   LayoutDashboard,
   Settings,
+  HelpCircle,
   ChevronDown,
   LogOut,
 } from "lucide-react";
@@ -39,6 +40,7 @@ const ALL_NAV_LINKS: NavLinkItem[] = [
   { label: "Pacientes", href: "/dashboard/pacientes", icon: Users },
   { label: "Agenda", href: "/agenda", icon: Calendar },
   { label: "Configurações", href: "/dashboard/equipe", icon: Settings, somenteAdmin: true },
+  { label: "Ajuda", href: "/dashboard/ajuda", icon: HelpCircle },
 ];
 
 // Cache em nível de módulo para evitar pisca-pisca entre trocas de rota, sempre revalidado em /api/auth/me
@@ -185,11 +187,13 @@ export function TopMenu({
           {/* CENTRO: Links de Navegação Principal */}
           <nav className="hidden md:flex items-center gap-1.5">
             {navLinks.map((link) => {
+              const Icon = link.icon;
               const isActive =
                 activePath === link.href ||
                 (link.href === "/dashboard" && activePath === "/inicio") ||
                 (link.href === "/dashboard/pacientes" && activePath === "/pacientes") ||
-                (link.href === "/dashboard/equipe" && activePath === "/configuracoes/equipe");
+                (link.href === "/dashboard/equipe" && activePath === "/configuracoes/equipe") ||
+                (link.href === "/dashboard/ajuda" && activePath.startsWith("/dashboard/ajuda"));
               return (
                 <Link
                   key={link.label}
@@ -200,6 +204,13 @@ export function TopMenu({
                       : "text-slate-600 border-transparent hover:text-slate-900 hover:bg-slate-100/70 font-semibold"
                   }`}
                 >
+                  {link.href === "/dashboard/ajuda" && (
+                    <Icon
+                      className={`w-3.5 h-3.5 ${
+                        isActive ? "text-emerald-700" : "text-slate-500"
+                      }`}
+                    />
+                  )}
                   <span>{link.label}</span>
                   {link.badge && (
                     <span className="w-4 h-4 rounded-full bg-rose-500 text-white text-[10px] font-bold flex items-center justify-center">
@@ -277,7 +288,8 @@ export function TopMenu({
                   activePath === link.href ||
                   (link.href === "/dashboard" && activePath === "/inicio") ||
                   (link.href === "/dashboard/pacientes" && activePath === "/pacientes") ||
-                  (link.href === "/dashboard/equipe" && activePath === "/configuracoes/equipe");
+                  (link.href === "/dashboard/equipe" && activePath === "/configuracoes/equipe") ||
+                  (link.href === "/dashboard/ajuda" && activePath.startsWith("/dashboard/ajuda"));
                 return (
                   <Link
                     key={link.label}
