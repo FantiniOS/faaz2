@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   Modal,
   View,
@@ -13,13 +13,14 @@ import {
   Alert,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { Scale, X, Check } from "lucide-react-native";
+import { Scale, X, Check, CheckCircle2 } from "lucide-react-native";
 import { api } from "../services/api";
 
 export interface RegistrarPesoModalProps {
   visible: boolean;
   pacienteId: string;
   pesoAtual?: number | null;
+  pesouHoje?: boolean;
   topInset?: number;
   bottomInset?: number;
   onClose: () => void;
@@ -30,6 +31,7 @@ export function RegistrarPesoModal({
   visible,
   pacienteId,
   pesoAtual,
+  pesouHoje = false,
   topInset,
   bottomInset,
   onClose,
@@ -46,10 +48,12 @@ export function RegistrarPesoModal({
   const [pesoInput, setPesoInput] = useState<string>("");
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const savingRef = useRef<boolean>(false);
 
   useEffect(() => {
     if (visible) {
       setErrorMsg(null);
+      savingRef.current = false;
       setPesoInput(
         pesoAtual && pesoAtual > 0 ? String(pesoAtual).replace(".", ",") : ""
       );
@@ -57,7 +61,7 @@ export function RegistrarPesoModal({
   }, [visible, pesoAtual]);
 
   async function handleSalvar() {
-    if (isSaving || !pacienteId) return;
+    if (savingRef.current || isSaving || !pacienteId) return;
     setErrorMsg(null);
 
     const parsed = parseFloat(pesoInput.replace(",", ".").trim());
@@ -66,6 +70,7 @@ export function RegistrarPesoModal({
       return;
     }
 
+    savingRef.current = true;
     setIsSaving(true);
     try {
       const res = await api.pacientes.registrarPesagem(pacienteId, parsed);
@@ -76,17 +81,24 @@ export function RegistrarPesoModal({
       onSuccess?.(savedPeso, savedImc);
       onClose();
 
-      const msg = `Peso de ${savedPeso.toFixed(1).replace(".", ",")} kg sincronizado com seu prontuário.`;
+      const msg =
+        res?.atualizadoHoje || pesouHoje
+          ? `Pesagem de hoje atualizada para ${savedPeso.toFixed(1).replace(".", ",")} kg sem duplicar registros.`
+          : `Peso de ${savedPeso.toFixed(1).replace(".", ",")} kg sincronizado com seu prontuário.`;
       if (Platform.OS === "web" && typeof alert === "function") {
         alert(msg);
       } else {
-        Alert.alert("Peso registrado", msg);
+        Alert.alert(
+          res?.atualizadoHoje || pesouHoje ? "Peso atualizado" : "Peso registrado",
+          msg
+        );
       }
     } catch (err: any) {
       setErrorMsg(
         err?.message || "Não foi possível salvar a pesagem. Tente novamente."
       );
     } finally {
+      savingRef.current = false;
       setIsSaving(false);
     }
   }
@@ -133,6 +145,15 @@ export function RegistrarPesoModal({
               </TouchableOpacity>
             </View>
 
+            {pesouHoje ? (
+              <View style={styles.doneTodayBanner}>
+                <CheckCircle2 size={14} color="#047857" />
+                <Text style={styles.doneTodayText}>
+                  ✓ Feito hoje — salvar atualiza o registro de hoje sem duplicar
+                </Text>
+              </View>
+            ) : null}
+
             <View style={styles.inputWrap}>
               <TextInput
                 value={pesoInput}
@@ -171,7 +192,9 @@ export function RegistrarPesoModal({
                 ) : (
                   <>
                     <Check size={16} color="#ffffff" />
-                    <Text style={styles.saveText}>Salvar Peso</Text>
+                    <Text style={styles.saveText}>
+                      {pesouHoje ? "Atualizar Hoje" : "Salvar Peso"}
+                    </Text>
                   </>
                 )}
               </TouchableOpacity>
@@ -257,6 +280,25 @@ const styles = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
     flexShrink: 0,
+  },
+  doneTodayBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 7,
+    backgroundColor: "#ecfdf5",
+    borderWidth: 1,
+    borderColor: "#a7f3d0",
+    borderRadius: 10,
+    paddingHorizontal: 11,
+    paddingVertical: 8,
+    marginBottom: 12,
+  },
+  doneTodayText: {
+    flex: 1,
+    fontSize: 11.5,
+    fontWeight: "600",
+    color: "#047857",
+    lineHeight: 16,
   },
   inputWrap: {
     flexDirection: "row",

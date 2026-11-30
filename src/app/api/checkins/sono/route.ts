@@ -2,7 +2,7 @@ export const dynamic = "force-dynamic";
 
 import { NextRequest, NextResponse } from "next/server";
 import { revalidatePath } from "next/cache";
-import { IsNull, Raw } from "typeorm";
+import { Between, IsNull, Raw } from "typeorm";
 import { getRepository } from "@/lib/db/data-source";
 import {
   CheckInSonoEntity,
@@ -10,7 +10,7 @@ import {
   PatientEntity,
   PatientGoalEntity,
 } from "@/lib/db/entities";
-import { getIntervaloDiaBR, toIsoUtc } from "@/lib/date-br";
+import { getDataDiaBR, getIntervaloDiaBR, toIsoUtc } from "@/lib/date-br";
 
 export async function POST(req: NextRequest) {
   try {
@@ -23,9 +23,14 @@ export async function POST(req: NextRequest) {
       observacao,
     } = body;
 
+    const rawHoras = parseFloat(
+      String(horas !== undefined ? horas : horasDormidas).replace(",", "."),
+    );
     const horasValor =
-      parseFloat(String(horas !== undefined ? horas : horasDormidas)) || 8.0;
-    const qualidadeStr = String(qualidade || "BOM").toUpperCase();
+      Number.isFinite(rawHoras) && rawHoras >= 0.5 && rawHoras <= 24
+        ? Math.round(rawHoras * 10) / 10
+        : 8.0;
+    const qualidadeStr = String(qualidade || "BOM").trim().toUpperCase();
     const observacaoStr = observacao
       ? String(observacao).trim().toUpperCase()
       : null;
@@ -63,14 +68,43 @@ export async function POST(req: NextRequest) {
       );
     }
 
-    const checkin = await sonoRepo.save(
-      sonoRepo.create({
+    const agora = new Date();
+    const {
+      dataDia: hojeBR,
+      inicioUtc,
+      fimUtc,
+    } = getIntervaloDiaBR(agora);
+
+    // Upsert diário (America/Sao_Paulo): atualiza registro do mesmo dia sem duplicar
+    const existenteHoje = await sonoRepo.findOne({
+      where: {
         pacienteId: paciente.id,
-        horas: horasValor,
-        qualidade: qualidadeStr,
-        observacao: observacaoStr,
-      }),
-    );
+        data: Between(inicioUtc, fimUtc),
+      },
+      order: { data: "DESC" },
+    });
+
+    let checkin;
+    let atualizadoHoje = false;
+
+    if (existenteHoje) {
+      existenteHoje.horas = horasValor;
+      existenteHoje.qualidade = qualidadeStr;
+      existenteHoje.observacao = observacaoStr;
+      existenteHoje.data = agora;
+      checkin = await sonoRepo.save(existenteHoje);
+      atualizadoHoje = true;
+    } else {
+      checkin = await sonoRepo.save(
+        sonoRepo.create({
+          pacienteId: paciente.id,
+          horas: horasValor,
+          qualidade: qualidadeStr,
+          observacao: observacaoStr,
+          data: agora,
+        }),
+      );
+    }
 
     try {
       const goalRepo = await getRepository(PatientGoalEntity);
@@ -100,22 +134,37 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      const { inicioUtc: todayDate } = getIntervaloDiaBR();
-
-      await goalCheckinRepo.save(
-        goalCheckinRepo.create({
+      const existingGoalCheckin = await goalCheckinRepo.findOne({
+        where: {
           patientId: paciente.id,
           patientGoalId: sleepGoal.id,
-          referenceDate: todayDate,
-          recordedValue: horasValor,
-          symptomPayload: {
-            qualidade: qualidadeStr,
-            observacao: observacaoStr,
-            origem: "App Mobile do Paciente",
-          },
-          origin: "PATIENT_ANDROID_APP",
-        }),
-      );
+          referenceDate: Between(inicioUtc, fimUtc),
+        },
+        order: { createdAt: "DESC" },
+      });
+
+      const symptomPayload = {
+        qualidade: qualidadeStr,
+        observacao: observacaoStr,
+        origem: "App Mobile do Paciente",
+      };
+
+      if (existingGoalCheckin) {
+        existingGoalCheckin.recordedValue = horasValor;
+        existingGoalCheckin.symptomPayload = symptomPayload;
+        await goalCheckinRepo.save(existingGoalCheckin);
+      } else {
+        await goalCheckinRepo.save(
+          goalCheckinRepo.create({
+            patientId: paciente.id,
+            patientGoalId: sleepGoal.id,
+            referenceDate: inicioUtc,
+            recordedValue: horasValor,
+            symptomPayload,
+            origin: "PATIENT_ANDROID_APP",
+          }),
+        );
+      }
     } catch (metricError) {
       console.warn(
         "[CHECKIN/SONO] Aviso ao sincronizar GoalCheckin:",
@@ -137,13 +186,18 @@ export async function POST(req: NextRequest) {
 
     return NextResponse.json({
       sucesso: true,
-      message: "Check-in de sono registrado com sucesso!",
+      success: true,
+      atualizadoHoje,
+      dataReferencia: hojeBR,
+      message: atualizadoHoje
+        ? "Check-in de sono de hoje atualizado com sucesso!"
+        : "Check-in de sono registrado com sucesso!",
       checkin: {
         id: checkin.id,
         pacienteId: paciente.id,
         paciente: paciente.fullName,
-        horas: checkin.horas,
-        horasDormidas: checkin.horas,
+        horas: Number(checkin.horas),
+        horasDormidas: Number(checkin.horas),
         qualidade: checkin.qualidade,
         observacao: checkin.observacao,
         data: toIsoUtc(checkin.data) ?? checkin.data,
@@ -163,6 +217,7 @@ export async function GET(req: NextRequest) {
   try {
     const { searchParams } = new URL(req.url);
     const pacienteId = searchParams.get("pacienteId");
+    const { dataDia: hojeBR } = getIntervaloDiaBR();
 
     const sonoRepo = await getRepository(CheckInSonoEntity);
     const checkins = await sonoRepo.find({
@@ -186,16 +241,34 @@ export async function GET(req: NextRequest) {
       },
     });
 
-    return NextResponse.json({
-      sucesso: true,
-      total: checkins.length,
-      checkins: checkins.map((c) => ({
-        ...c,
-        data: toIsoUtc(c.data) ?? c.data,
-        createdAt: toIsoUtc(c.createdAt) ?? c.createdAt,
-        updatedAt: toIsoUtc(c.updatedAt) ?? c.updatedAt,
-      })),
-    });
+    const formatados = checkins.map((c) => ({
+      ...c,
+      horas: Number(c.horas),
+      data: toIsoUtc(c.data) ?? new Date(c.data).toISOString(),
+      createdAt: toIsoUtc(c.createdAt) ?? c.createdAt,
+      updatedAt: toIsoUtc(c.updatedAt) ?? c.updatedAt,
+    }));
+
+    const registroHoje =
+      formatados.find((c) => getDataDiaBR(c.data) === hojeBR) ?? null;
+
+    return NextResponse.json(
+      {
+        sucesso: true,
+        success: true,
+        dataReferencia: hojeBR,
+        temRegistroHoje: Boolean(registroHoje),
+        registroHoje,
+        total: formatados.length,
+        checkins: formatados,
+      },
+      {
+        headers: {
+          "Cache-Control": "no-store, no-cache, must-revalidate",
+          Pragma: "no-cache",
+        },
+      },
+    );
   } catch (error: unknown) {
     const details = error instanceof Error ? error.message : String(error);
     return NextResponse.json(

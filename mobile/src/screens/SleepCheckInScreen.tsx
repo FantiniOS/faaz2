@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   View,
   Text,
@@ -13,17 +13,12 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import {
-  ArrowLeft,
   Moon,
   Clock,
   Sparkles,
   Minus,
   Plus,
   CheckCircle2,
-  Frown,
-  Meh,
-  Smile,
-  Star,
 } from "lucide-react-native";
 import { StandardHeader } from "../components/StandardHeader";
 import { usePatientAuth } from "../contexts/PatientAuthContext";
@@ -54,20 +49,69 @@ const OPCOES_QUALIDADE: QualidadeOption[] = [
 
 const PRESETS_HORAS = [6.0, 7.0, 7.5, 8.0, 8.5, 9.0];
 
+function normalizarQualidade(raw?: string | null): QualidadeSono {
+  const upper = (raw || "").trim().toUpperCase();
+  if (upper === "PÉSSIMO" || upper === "PESSIMO") return "PÉSSIMO";
+  if (upper === "RUIM") return "RUIM";
+  if (upper === "REGULAR") return "REGULAR";
+  if (upper === "EXCELENTE") return "EXCELENTE";
+  return "BOM";
+}
+
 export function SleepCheckInScreen({
   onBack,
   onSuccess,
   pacienteId: propPacienteId,
 }: SleepCheckInScreenProps) {
   const { paciente } = usePatientAuth();
-  // Garante pacienteId com prioridade: prop direta -> usuário autenticado no contexto -> fallback de paciente válido
-  const realPacienteId = propPacienteId || paciente?.id || "92dab67a-1977-4690-ae23-7cc60499a0c5";
-  const nomePaciente = paciente?.nome || "Paciente";
+  const realPacienteId = propPacienteId || paciente?.id || "";
 
   const [horasDormidas, setHorasDormidas] = useState<number>(7.5);
   const [qualidade, setQualidade] = useState<QualidadeSono>("BOM");
   const [observacao, setObservacao] = useState<string>("");
+  const [metaSonoHoras, setMetaSonoHoras] = useState<number>(8.0);
+  const [jaFeitoHoje, setJaFeitoHoje] = useState<boolean>(false);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const submittingRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    if (!realPacienteId) return;
+    let active = true;
+
+    Promise.allSettled([
+      api.checkins.getSonoHoje(realPacienteId),
+      api.pacientes.getMetas(realPacienteId),
+    ]).then(([sonoRes, metasRes]) => {
+      if (!active) return;
+
+      if (metasRes.status === "fulfilled" && metasRes.value?.metas?.sonoHorasAlvo > 0) {
+        setMetaSonoHoras(Number(metasRes.value.metas.sonoHorasAlvo));
+      }
+
+      const registroHoje =
+        sonoRes.status === "fulfilled" && sonoRes.value?.registroHoje
+          ? sonoRes.value.registroHoje
+          : metasRes.status === "fulfilled" && metasRes.value?.sonoHoje
+            ? metasRes.value.sonoHoje
+            : null;
+
+      if (registroHoje) {
+        setJaFeitoHoje(true);
+        const h = Number(registroHoje.horas);
+        if (Number.isFinite(h) && h >= 1 && h <= 14) {
+          setHorasDormidas(Math.round(h * 10) / 10);
+        }
+        setQualidade(normalizarQualidade(registroHoje.qualidade));
+        if (registroHoje.observacao) {
+          setObservacao(String(registroHoje.observacao).toUpperCase());
+        }
+      }
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [realPacienteId]);
 
   function handleIncrementar() {
     setHorasDormidas((prev) => Math.min(14, Math.round((prev + 0.5) * 10) / 10));
@@ -85,7 +129,8 @@ export function SleepCheckInScreen({
   }
 
   async function handleSalvar() {
-    if (isSubmitting) return;
+    if (submittingRef.current || isSubmitting || !realPacienteId) return;
+    submittingRef.current = true;
     setIsSubmitting(true);
 
     try {
@@ -96,33 +141,34 @@ export function SleepCheckInScreen({
         observacao: observacao.trim() ? observacao.trim().toUpperCase() : undefined,
       };
 
-      await api.checkins.registrarSono(payload);
+      const res = await api.checkins.registrarSono(payload);
 
-      // 3. Re-fetch e Reatividade de Interface: notifica tela anterior
       if (onSuccess) {
         onSuccess(horasDormidas, qualidade);
       }
 
-      // 2. Feedback visual nativo imediato
-      const feedbackMsg = `Seu check-in de ${formatarHorasExtenso(horasDormidas)} foi registrado no prontuário.`;
-      if (typeof alert === "function") {
+      const atualizado = Boolean(res?.atualizadoHoje || jaFeitoHoje);
+      const feedbackMsg = atualizado
+        ? `Check-in de sono de hoje atualizado para ${formatarHorasExtenso(horasDormidas)} sem duplicar registros.`
+        : `Seu check-in de ${formatarHorasExtenso(horasDormidas)} foi registrado no prontuário e integrado às suas Metas.`;
+      if (Platform.OS === "web" && typeof alert === "function") {
         alert(feedbackMsg);
       } else {
-        Alert.alert("Sucesso", feedbackMsg);
+        Alert.alert(atualizado ? "Sono atualizado" : "Sono registrado", feedbackMsg);
       }
 
-      // Desmontagem automática e imediata
       onBack();
     } catch (err: any) {
       console.error("Erro no check-in de sono:", err);
       const errorMsg =
         err?.message || "Não foi possível registrar o sono. Verifique a conexão.";
-      if (typeof alert === "function") {
+      if (Platform.OS === "web" && typeof alert === "function") {
         alert(errorMsg);
       } else {
         Alert.alert("Falha no Registro", errorMsg);
       }
     } finally {
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
   }
@@ -153,10 +199,19 @@ export function SleepCheckInScreen({
             <View style={styles.heroTexts}>
               <Text style={styles.heroTitle}>Como foi sua noite?</Text>
               <Text style={styles.heroDescription}>
-                Registre a duração e qualidade do seu repouso para calibrar seu plano de longevidade na Clínica FAAZ.
+                Registre a duração e qualidade do seu repouso para calibrar seu plano na Clínica FAAZ.
               </Text>
             </View>
           </View>
+
+          {jaFeitoHoje ? (
+            <View style={styles.doneTodayBanner}>
+              <CheckCircle2 size={15} color="#047857" />
+              <Text style={styles.doneTodayText}>
+                ✓ Feito hoje — você está editando o registro do dia sem duplicar
+              </Text>
+            </View>
+          ) : null}
 
           {/* 1. SELETOR DE HORAS DORMIDAS (INTERATIVO +/- E PRESETS) */}
           <View style={styles.sectionCard}>
@@ -165,7 +220,9 @@ export function SleepCheckInScreen({
                 <Clock size={16} color="#0d9488" />
                 <Text style={styles.sectionTitle}>HORAS DE SONO</Text>
               </View>
-              <Text style={styles.targetHint}>Meta recomendada: 8.0h</Text>
+              <Text style={styles.targetHint}>
+                Meta: {metaSonoHoras.toFixed(1).replace(".", ",")}h
+              </Text>
             </View>
 
             {/* Display Gigante com Stepper +/- */}
@@ -329,7 +386,9 @@ export function SleepCheckInScreen({
                 <Text style={styles.saveButtonText}>SALVANDO...</Text>
               </View>
             ) : (
-              <Text style={styles.saveButtonText}>SALVAR CHECK-IN</Text>
+              <Text style={styles.saveButtonText}>
+                {jaFeitoHoje ? "ATUALIZAR SONO DE HOJE" : "SALVAR CHECK-IN"}
+              </Text>
             )}
           </TouchableOpacity>
         </View>
@@ -441,6 +500,25 @@ const styles = StyleSheet.create({
     color: "#94a3b8",
     marginTop: 3,
     lineHeight: 16,
+  },
+
+  doneTodayBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: "#ecfdf5",
+    borderWidth: 1,
+    borderColor: "#a7f3d0",
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  doneTodayText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: "600",
+    color: "#047857",
+    lineHeight: 17,
   },
 
   /* Seções Card */

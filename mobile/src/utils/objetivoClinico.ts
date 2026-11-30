@@ -161,9 +161,9 @@ export function avaliarVariacaoPeso(
 
   const atencaoStyle = {
     tom: "atencao" as const,
-    corTexto: "#b45309",
-    corFundo: "#fffbeb",
-    corBorda: "#fde68a",
+    corTexto: "#0369a1",
+    corFundo: "#f0f9ff",
+    corBorda: "#bae6fd",
   };
 
   const neutroStyle = {
@@ -175,20 +175,20 @@ export function avaliarVariacaoPeso(
 
   if (perfil === "HIPERTROFIA") {
     if (rounded >= 0.1) {
-      return { ...positivoStyle, sinalTexto, rotulo: "Evolução positiva" };
+      return { ...positivoStyle, sinalTexto, rotulo: "Boa evolução" };
     }
     if (rounded <= -0.1) {
-      return { ...atencaoStyle, sinalTexto, rotulo: "Atenção à queda" };
+      return { ...atencaoStyle, sinalTexto, rotulo: "Oscilação natural" };
     }
     return { ...neutroStyle, sinalTexto: "Estável", rotulo: "Peso estável" };
   }
 
   if (perfil === "EMAGRECIMENTO") {
     if (rounded <= -0.1) {
-      return { ...positivoStyle, sinalTexto, rotulo: "Evolução positiva" };
+      return { ...positivoStyle, sinalTexto, rotulo: "Boa evolução" };
     }
     if (rounded >= 0.1) {
-      return { ...atencaoStyle, sinalTexto, rotulo: "Atenção ao ganho" };
+      return { ...atencaoStyle, sinalTexto, rotulo: "Oscilação natural" };
     }
     return { ...neutroStyle, sinalTexto: "Estável", rotulo: "Peso estável" };
   }
@@ -198,8 +198,84 @@ export function avaliarVariacaoPeso(
     return {
       ...positivoStyle,
       sinalTexto: Math.abs(rounded) < 0.05 ? "Estável" : sinalTexto,
-      rotulo: "Faixa estável",
+      rotulo: "Faixa equilibrada",
     };
   }
-  return { ...neutroStyle, sinalTexto, rotulo: "Variação registrada" };
+  return { ...atencaoStyle, sinalTexto, rotulo: "Oscilação natural" };
+}
+
+/**
+ * Mensagens acolhedoras e construtivas para a aba Evolução (sem tom punitivo).
+ */
+export function getMensagemAcolhedoraPeso(
+  deltaKg: number | null,
+  objetivo?: string | null
+): string {
+  const perfil = classificarObjetivoClinico(objetivo);
+  if (deltaKg === null) {
+    return "Cada pesagem registrada ajuda sua equipe médica a acompanhar sua jornada com mais precisão e cuidado.";
+  }
+
+  const rounded = Math.round(deltaKg * 10) / 10;
+
+  if (perfil === "EMAGRECIMENTO") {
+    if (rounded <= -0.1) {
+      return "Excelente constância! Seu corpo está respondendo ao plano — siga celebrando cada passo sustentável.";
+    }
+    if (rounded >= 0.1) {
+      return "Oscilações na balança são completamente naturais e podem refletir hidratação, sono, ciclo ou ganho de massa magra. O importante é a tendência ao longo das semanas — seguimos juntos!";
+    }
+    return "Peso estável também faz parte da evolução! Seu metabolismo se adapta em ciclos, e manter a rotina consolida seus ganhos.";
+  }
+
+  if (perfil === "HIPERTROFIA") {
+    if (rounded >= 0.1) {
+      return "Ótimo progresso! A constância nos treinos, proteínas e sono está sustentando sua evolução de massa magra.";
+    }
+    if (rounded <= -0.1) {
+      return "Pequenas oscilações acontecem conforme gasto energético, hidratação e rotina de treinos. Manter refeições regulares ajuda seu corpo a responder no tempo certo.";
+    }
+    return "Estabilidade no peso é normal entre fases de treino. Observe também suas medidas e disposição no dia a dia.";
+  }
+
+  if (Math.abs(rounded) <= 1.0) {
+    return "Seu peso está em uma faixa equilibrada, refletindo boa constância nos hábitos diários.";
+  }
+  return "Variações pontuais fazem parte da fisiologia normal. Continue registrando para que sua equipe ajuste o plano sempre que precisar.";
+}
+
+export function getMensagemAcolhedoraMedidas(
+  deltas: Array<number | null>
+): string {
+  const validos = deltas.filter((d): d is number => d !== null);
+  if (validos.length === 0) {
+    return "Seu primeiro registro cria a linha de base ideal. Acompanhar circunferências revela progressos que a balança sozinha não mostra.";
+  }
+  const teveAumento = validos.some((d) => d >= 0.3);
+  const teveReducao = validos.some((d) => d <= -0.3);
+
+  if (teveReducao && !teveAumento) {
+    return "Ótima resposta corporal! Suas circunferências mostram uma tendência muito positiva ao longo do acompanhamento.";
+  }
+  if (teveAumento) {
+    return "Oscilações pontuais de centímetros são comuns e podem variar com retenção hídrica, horário da medição ou treino. O valor real está na curva ao longo dos meses — siga registrando com tranquilidade.";
+  }
+  return "Medidas estáveis demonstram equilíbrio corporal. Continue acompanhando periodicamente junto às suas consultas.";
+}
+
+export function getMensagemAcolhedoraGlicemia(
+  percentualNoAlvo: number | null,
+  totalMedicoes: number,
+  foraDoAlvo: number
+): string {
+  if (totalMedicoes === 0 || percentualNoAlvo === null) {
+    return "Registrar sua glicemia cria um mapa valioso para sua equipe personalizar ainda mais o seu cuidado.";
+  }
+  if (percentualNoAlvo >= 80 && foraDoAlvo === 0) {
+    return "Excelente equilíbrio glicêmico nos últimos dias! Sua rotina de alimentação, hidratação e cuidado está trazendo ótimos resultados.";
+  }
+  if (percentualNoAlvo >= 70) {
+    return "Muito bom controle geral! Pequenas oscilações fazem parte do dia a dia e servem como informação útil — nunca como falha — para seguirmos ajustando seu plano.";
+  }
+  return "Obrigado por registrar suas medições! Oscilações na glicemia são dados valiosos que ajudam sua equipe médica a ajustar alimentação, rotina ou condutas com segurança e acolhimento.";
 }

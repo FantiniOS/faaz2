@@ -212,7 +212,7 @@ export async function GET(_req: NextRequest, { params }: RouteParams) {
               repo.find({
                 where: { pacienteId: id },
                 order: { data: "DESC" },
-                take: 7,
+                take: 14,
               }),
             { label: "metas:sono" },
           );
@@ -360,9 +360,19 @@ export async function GET(_req: NextRequest, { params }: RouteParams) {
 
     const diasSemanaCurto = ["Dom", "Seg", "Ter", "Qua", "Qui", "Sex", "Sáb"];
 
-    // Histórico de sono (CHECKINS_SONO)
+    // Histórico de sono (CHECKINS_SONO) deduplicado por dia (America/Sao_Paulo)
     const ultimoRegistroSono = checkinsSono[0] || null;
-    const sonoHistorico = [...checkinsSono].reverse().map((reg) => {
+    const sonoPorDiaMap = new Map<string, CheckInSono>();
+    for (const reg of checkinsSono) {
+      const diaKey = getDataDiaBR(new Date(reg.data));
+      if (!sonoPorDiaMap.has(diaKey)) {
+        sonoPorDiaMap.set(diaKey, reg);
+      }
+    }
+    const checkinsSonoUnicos7d = Array.from(sonoPorDiaMap.values()).slice(0, 7);
+    const sonoRegistroHoje = sonoPorDiaMap.get(hojeIso) ?? null;
+
+    const sonoHistorico = [...checkinsSonoUnicos7d].reverse().map((reg) => {
       const partes = getPartesDataHoraBR(new Date(reg.data));
       const dia = diasSemanaCurto[partes.weekdayIndex] || "--";
       const dataFmt = `${String(partes.day).padStart(2, "0")}/${String(
@@ -411,17 +421,29 @@ export async function GET(_req: NextRequest, { params }: RouteParams) {
     }
     const hidratacaoHistorico = Array.from(hidraPorDiaMap.values()).slice(-7);
 
-    // Histórico de peso (EVOLUCOES_CLINICAS / PRONTUARIOS_PACIENTES)
-    const historicoPeso: Array<{ data: string; peso: number }> =
-      evolucoesComPeso.map((ev) => {
-        const partes = getPartesDataHoraBR(new Date(ev.dataAtendimento));
-        const dia = String(partes.day).padStart(2, "0");
-        const mes = String(partes.month).padStart(2, "0");
-        return {
-          data: `${dia}/${mes}`,
-          peso: Number(ev.pesoAtual),
-        };
+    // Histórico de peso (EVOLUCOES_CLINICAS / PRONTUARIOS_PACIENTES) deduplicado por dia BR
+    const pesoPorDiaMap = new Map<string, { data: string; peso: number }>();
+    let pesouHoje = false;
+    let ultimaPesagemDataIso: string | null = null;
+
+    for (const ev of evolucoesComPeso) {
+      const dt = new Date(ev.dataAtendimento);
+      const partes = getPartesDataHoraBR(dt);
+      const dia = String(partes.day).padStart(2, "0");
+      const mes = String(partes.month).padStart(2, "0");
+      pesoPorDiaMap.set(partes.isoDate, {
+        data: `${dia}/${mes}`,
+        peso: Number(ev.pesoAtual),
       });
+      if (partes.isoDate === hojeIso) {
+        pesouHoje = true;
+      }
+      ultimaPesagemDataIso = dt.toISOString();
+    }
+
+    const historicoPeso: Array<{ data: string; peso: number }> = Array.from(
+      pesoPorDiaMap.values(),
+    );
 
     if (pesoAtualNum > 0) {
       const ultimoHistorico = historicoPeso[historicoPeso.length - 1];
@@ -456,6 +478,8 @@ export async function GET(_req: NextRequest, { params }: RouteParams) {
           ? Math.round(Math.abs(pesoAtualNum - pesoAlvoKg) * 10) / 10
           : 0,
       imcAtual,
+      pesouHoje,
+      ultimaPesagemData: ultimaPesagemDataIso,
       historico: historicoPeso,
     };
 
@@ -643,6 +667,16 @@ export async function GET(_req: NextRequest, { params }: RouteParams) {
         },
         sonoHistorico,
         sonoMediaSemana,
+        dormiuHoje: Boolean(sonoRegistroHoje),
+        sonoHoje: sonoRegistroHoje
+          ? {
+              id: sonoRegistroHoje.id,
+              horas: Number(sonoRegistroHoje.horas),
+              qualidade: sonoRegistroHoje.qualidade,
+              observacao: sonoRegistroHoje.observacao,
+              data: new Date(sonoRegistroHoje.data).toISOString(),
+            }
+          : null,
         ultimoSono: ultimoRegistroSono
           ? {
               id: ultimoRegistroSono.id,

@@ -38,23 +38,52 @@ export async function POST(req: NextRequest) {
         ? [sintomas.trim()]
         : [];
 
+    const finalPacienteId = pacienteId || "carlos-paciente-faaz";
+    const agora = new Date();
+    const { dataDia: diaRef, inicioUtc, fimUtc } = getIntervaloDiaBR(agora);
+
     const repo = await getRepository(CheckinIntestinalEntity);
-    const checkin = await repo.save(
-      repo.create({
-        pacienteId: pacienteId || "carlos-paciente-faaz",
-        tipoBristol,
-        categoria: resolvedCategoria,
-        sintomas: resolvedSintomas,
-      }),
-    );
+    const existenteHoje = await repo.findOne({
+      where: {
+        pacienteId: finalPacienteId,
+        data: Between(inicioUtc, fimUtc),
+      },
+      order: { data: "DESC" },
+    });
+
+    let checkin;
+    let atualizadoHoje = false;
+
+    if (existenteHoje) {
+      existenteHoje.tipoBristol = tipoBristol;
+      existenteHoje.categoria = resolvedCategoria;
+      existenteHoje.sintomas = resolvedSintomas;
+      existenteHoje.data = agora;
+      checkin = await repo.save(existenteHoje);
+      atualizadoHoje = true;
+    } else {
+      checkin = await repo.save(
+        repo.create({
+          pacienteId: finalPacienteId,
+          tipoBristol,
+          categoria: resolvedCategoria,
+          sintomas: resolvedSintomas,
+          data: agora,
+        }),
+      );
+    }
 
     return NextResponse.json(
       {
         success: true,
-        message: "Check-in intestinal registrado com sucesso!",
+        atualizadoHoje,
+        dataReferencia: diaRef,
+        message: atualizadoHoje
+          ? "Check-in intestinal de hoje atualizado com sucesso!"
+          : "Check-in intestinal registrado com sucesso!",
         data: checkin,
       },
-      { status: 201 },
+      { status: atualizadoHoje ? 200 : 201 },
     );
   } catch (error: unknown) {
     console.error("[API_CHECKIN_INTESTINAL_POST_ERROR]", error);

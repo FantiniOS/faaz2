@@ -9,13 +9,24 @@ import {
   ActivityIndicator,
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import Svg, { Polyline, Circle as SvgCircle } from "react-native-svg";
+import Svg, {
+  Defs,
+  LinearGradient,
+  Stop,
+  Path,
+  Polyline,
+  Circle as SvgCircle,
+  Line as SvgLine,
+  Rect as SvgRect,
+} from "react-native-svg";
 import {
   Scale,
   Ruler,
   HeartPulse,
   Activity,
   Dumbbell,
+  Moon,
+  Sparkles,
   Plus,
   Clock,
   AlertTriangle,
@@ -34,10 +45,14 @@ import {
   IntestinoCheckinItem,
   MapaGlicemicoResponse,
   PacienteTreinosResponse,
+  SonoCheckinItem,
 } from "../services/api";
 import {
   getConfigObjetivoClinico,
   avaliarVariacaoPeso,
+  getMensagemAcolhedoraPeso,
+  getMensagemAcolhedoraMedidas,
+  getMensagemAcolhedoraGlicemia,
 } from "../utils/objetivoClinico";
 import {
   classificarGlicemiaClinica,
@@ -45,7 +60,12 @@ import {
   resolverAlvosGlicemicos,
   resumirGlicemiasClinicas,
 } from "../utils/glicemiaClassificacao";
-import { formatarDataBR, formatarDataCurtaHoraBR } from "../utils/dateBr";
+import {
+  formatarDataBR,
+  formatarDataCurtaHoraBR,
+  getDataBR,
+  getHojeBR,
+} from "../utils/dateBr";
 
 export interface MetasScreenProps {
   pacienteId?: string;
@@ -62,7 +82,16 @@ interface PesoEvolucaoState {
   pesoAtualKg: number;
   pesoAlvoKg: number;
   imcAtual: number;
+  pesouHoje: boolean;
   historico: Array<{ data: string; peso: number }>;
+}
+
+interface SonoHistoricoDia {
+  dia: string;
+  data: string;
+  horas: number;
+  meta: number;
+  qualidade: string;
 }
 
 const MEDIDAS_META: Array<{
@@ -79,20 +108,37 @@ const MEDIDAS_META: Array<{
   >;
   label: string;
   unit: string;
+  accent: string;
+  bgTint: string;
 }> = [
-  { key: "waist", label: "Cintura", unit: "cm" },
-  { key: "abdomen", label: "Abdômen", unit: "cm" },
-  { key: "hips", label: "Quadril", unit: "cm" },
-  { key: "bodyFatPercentage", label: "% Gordura", unit: "%" },
-  { key: "rightArm", label: "Braço Dir.", unit: "cm" },
-  { key: "leftArm", label: "Braço Esq.", unit: "cm" },
-  { key: "rightThigh", label: "Coxa Dir.", unit: "cm" },
-  { key: "leftThigh", label: "Coxa Esq.", unit: "cm" },
+  { key: "waist", label: "Cintura", unit: "cm", accent: "#0284c7", bgTint: "#f0f9ff" },
+  { key: "abdomen", label: "Abdômen", unit: "cm", accent: "#0d9488", bgTint: "#f0fdfa" },
+  { key: "hips", label: "Quadril", unit: "cm", accent: "#7c3aed", bgTint: "#f5f3ff" },
+  { key: "bodyFatPercentage", label: "% Gordura", unit: "%", accent: "#ea580c", bgTint: "#fff7ed" },
+  { key: "rightArm", label: "Braço Dir.", unit: "cm", accent: "#059669", bgTint: "#ecfdf5" },
+  { key: "leftArm", label: "Braço Esq.", unit: "cm", accent: "#059669", bgTint: "#ecfdf5" },
+  { key: "rightThigh", label: "Coxa Dir.", unit: "cm", accent: "#2563eb", bgTint: "#eff6ff" },
+  { key: "leftThigh", label: "Coxa Esq.", unit: "cm", accent: "#2563eb", bgTint: "#eff6ff" },
 ];
 
 function formatKg(val: number): string {
   if (!val || val <= 0) return "--";
   return `${val.toFixed(1).replace(".", ",")} kg`;
+}
+
+function formatHorasBr(val: number): string {
+  if (!val || val <= 0) return "--";
+  return `${val.toFixed(1).replace(".", ",")}h`;
+}
+
+function formatQualidadeSono(raw?: string | null): string {
+  const upper = (raw || "").trim().toUpperCase();
+  if (upper === "EXCELENTE") return "Excelente";
+  if (upper === "BOM") return "Bom";
+  if (upper === "REGULAR") return "Regular";
+  if (upper === "RUIM") return "Ruim";
+  if (upper === "PÉSSIMO" || upper === "PESSIMO") return "Péssimo";
+  return "Registrado";
 }
 
 function formatDataHoraLocal(iso: string): string {
@@ -111,7 +157,7 @@ function formatCategoriaBristol(cat?: string, tipo?: number): {
   if (c === "constipacao" || (tipo !== undefined && tipo <= 2)) {
     return { label: "Constipação", color: "#b45309", bg: "#fffbeb" };
   }
-  return { label: "Diarreia", color: "#be123c", bg: "#fff1f2" };
+  return { label: "Acelerado", color: "#be123c", bg: "#fff1f2" };
 }
 
 export function MetasScreen({
@@ -136,8 +182,14 @@ export function MetasScreen({
     pesoAtualKg: 0,
     pesoAlvoKg: 0,
     imcAtual: 0,
+    pesouHoje: false,
     historico: [],
   });
+  const [sonoHistorico, setSonoHistorico] = useState<SonoHistoricoDia[]>([]);
+  const [sonoMediaSemana, setSonoMediaSemana] = useState<number>(0);
+  const [sonoHorasAlvo, setSonoHorasAlvo] = useState<number>(8);
+  const [sonoHoje, setSonoHoje] = useState<SonoCheckinItem | null>(null);
+
   const [measurements, setMeasurements] = useState<MeasurementItem[]>([]);
   const [glicemiaHistorico, setGlicemiaHistorico] = useState<
     GlicemiaHistoricoItem[]
@@ -166,14 +218,15 @@ export function MetasScreen({
       return;
     }
 
-    // Trava inFlight: evita disparos duplicados simultâneos ao abrir/atualizar Evolução
     if (inFlightRef.current) {
       return;
     }
     inFlightRef.current = true;
 
     try {
-      // Micro-onda 1 (máx. 2 chamadas simultâneas): peso/objetivo + medidas corporais
+      const hojeBR = getHojeBR();
+
+      // Micro-onda 1 (máx. 2 chamadas simultâneas): peso/sono/objetivo + medidas corporais
       const [metasRes, medidasRes] = await Promise.allSettled([
         api.pacientes.getMetas(realPacienteId),
         api.pacientes.getMedidas(realPacienteId),
@@ -187,12 +240,44 @@ export function MetasScreen({
             m.metas.treatmentObjective || m.metas.focoMetabolico
           );
         }
+        if (m.metas?.sonoHorasAlvo > 0) {
+          setSonoHorasAlvo(Number(m.metas.sonoHorasAlvo));
+        }
+        if (Array.isArray(m.sonoHistorico)) {
+          setSonoHistorico(m.sonoHistorico);
+        }
+        if (typeof m.sonoMediaSemana === "number") {
+          setSonoMediaSemana(m.sonoMediaSemana);
+        }
+        if (m.sonoHoje) {
+          setSonoHoje({
+            id: m.sonoHoje.id,
+            pacienteId: realPacienteId,
+            horas: Number(m.sonoHoje.horas) || 0,
+            qualidade: m.sonoHoje.qualidade || "BOM",
+            observacao: m.sonoHoje.observacao ?? null,
+            data: m.sonoHoje.data,
+          });
+        } else if (m.ultimoSono && getDataBR(m.ultimoSono.data) === hojeBR) {
+          setSonoHoje({
+            id: m.ultimoSono.id,
+            pacienteId: realPacienteId,
+            horas: Number(m.ultimoSono.horas) || 0,
+            qualidade: m.ultimoSono.qualidade || "BOM",
+            observacao: m.ultimoSono.observacao ?? null,
+            data: m.ultimoSono.data,
+          });
+        } else {
+          setSonoHoje(null);
+        }
+
         if (m.pesoEvolucao) {
           setPesoEvolucao({
             pesoInicialKg: Number(m.pesoEvolucao.pesoInicialKg) || 0,
             pesoAtualKg: Number(m.pesoEvolucao.pesoAtualKg) || 0,
             pesoAlvoKg: Number(m.pesoEvolucao.pesoAlvoKg) || 0,
             imcAtual: Number(m.pesoEvolucao.imcAtual) || 0,
+            pesouHoje: Boolean(m.pesoEvolucao.pesouHoje),
             historico: Array.isArray(m.pesoEvolucao.historico)
               ? m.pesoEvolucao.historico
               : [],
@@ -301,27 +386,38 @@ export function MetasScreen({
     [objetivoClinico]
   );
 
-  const variacaoPeso = useMemo(() => {
+  const deltaPeso = useMemo(() => {
     if (pesoEvolucao.pesoAtualKg <= 0 || pesoEvolucao.pesoInicialKg <= 0) {
       return null;
     }
-    const delta = pesoEvolucao.pesoAtualKg - pesoEvolucao.pesoInicialKg;
-    return avaliarVariacaoPeso(delta, objetivoClinico);
-  }, [pesoEvolucao.pesoAtualKg, pesoEvolucao.pesoInicialKg, objetivoClinico]);
+    return Math.round((pesoEvolucao.pesoAtualKg - pesoEvolucao.pesoInicialKg) * 10) / 10;
+  }, [pesoEvolucao.pesoAtualKg, pesoEvolucao.pesoInicialKg]);
 
-  // Pontos do mini gráfico de linha temporal de peso (SVG)
+  const variacaoPeso = useMemo(() => {
+    if (deltaPeso === null) return null;
+    return avaliarVariacaoPeso(deltaPeso, objetivoClinico);
+  }, [deltaPeso, objetivoClinico]);
+
+  const mensagemAcolhedoraPeso = useMemo(
+    () => getMensagemAcolhedoraPeso(deltaPeso, objetivoClinico),
+    [deltaPeso, objetivoClinico]
+  );
+
+  // Gráfico 1: Área + Linha de Peso com linha de Meta (SVG)
   const weightChart = useMemo(() => {
     const pts = pesoEvolucao.historico.slice(-8);
     if (pts.length < 2) return null;
 
     const values = pts.map((p) => p.peso);
-    const minVal = Math.min(...values);
-    const maxVal = Math.max(...values);
+    const metaVal = pesoEvolucao.pesoAlvoKg > 0 ? pesoEvolucao.pesoAlvoKg : null;
+    const allVals = metaVal ? [...values, metaVal] : values;
+    const minVal = Math.min(...allVals) - 0.5;
+    const maxVal = Math.max(...allVals) + 0.5;
     const span = Math.max(maxVal - minVal, 1);
 
-    const w = Math.max(chartWidth, 200);
-    const h = 84;
-    const padX = 14;
+    const w = Math.max(chartWidth, 220);
+    const h = 104;
+    const padX = 16;
     const padY = 14;
     const usableW = w - padX * 2;
     const usableH = h - padY * 2;
@@ -336,8 +432,77 @@ export function MetasScreen({
       .map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`)
       .join(" ");
 
-    return { width: w, height: h, coords, polylinePoints };
-  }, [pesoEvolucao.historico, chartWidth]);
+    const areaPath = [
+      `M ${coords[0].x.toFixed(1)} ${(h - padY).toFixed(1)}`,
+      ...coords.map((c) => `L ${c.x.toFixed(1)} ${c.y.toFixed(1)}`),
+      `L ${coords[coords.length - 1].x.toFixed(1)} ${(h - padY).toFixed(1)}`,
+      "Z",
+    ].join(" ");
+
+    const metaY =
+      metaVal !== null
+        ? padY + (1 - (metaVal - minVal) / span) * usableH
+        : null;
+
+    return { width: w, height: h, coords, polylinePoints, areaPath, metaY };
+  }, [pesoEvolucao.historico, pesoEvolucao.pesoAlvoKg, chartWidth]);
+
+  // Gráfico 2: Barras Verticais de Sono — 7 dias com linha de Meta (SVG)
+  const sleepBarChart = useMemo(() => {
+    const pts = sonoHistorico.slice(-7);
+    if (pts.length === 0) return null;
+
+    const w = Math.max(chartWidth, 220);
+    const h = 98;
+    const padX = 10;
+    const padTop = 12;
+    const padBottom = 10;
+    const usableW = w - padX * 2;
+    const usableH = h - padTop - padBottom;
+    const maxHours = Math.max(10, sonoHorasAlvo + 1.5, ...pts.map((p) => p.horas + 1));
+
+    const slotW = usableW / Math.max(pts.length, 1);
+    const barW = Math.min(28, Math.max(14, slotW * 0.56));
+
+    const bars = pts.map((p, idx) => {
+      const barH = Math.max(6, (p.horas / maxHours) * usableH);
+      const x = padX + idx * slotW + (slotW - barW) / 2;
+      const y = padTop + usableH - barH;
+      const ratio = sonoHorasAlvo > 0 ? p.horas / sonoHorasAlvo : 1;
+      const fill =
+        ratio >= 0.95 ? "#10b981" : ratio >= 0.78 ? "#6366f1" : "#f59e0b";
+      return {
+        x,
+        y,
+        w: barW,
+        h: barH,
+        fill,
+        dia: p.dia,
+        data: p.data,
+        horas: p.horas,
+      };
+    });
+
+    const targetY =
+      sonoHorasAlvo > 0
+        ? padTop + usableH - (sonoHorasAlvo / maxHours) * usableH
+        : null;
+
+    return { width: w, height: h, bars, targetY };
+  }, [sonoHistorico, sonoHorasAlvo, chartWidth]);
+
+  const mensagemSonoAcolhedora = useMemo(() => {
+    if (sonoHistorico.length === 0) {
+      return "Registrar suas horas e qualidade de sono ajuda sua equipe a ajustar energia, metabolismo e recuperação.";
+    }
+    if (sonoMediaSemana >= sonoHorasAlvo - 0.5) {
+      return "Ótimo ritmo de descanso nesta semana! Dormir bem potencializa o metabolismo, o foco e o equilíbrio hormonal.";
+    }
+    if (sonoMediaSemana >= 6.0) {
+      return "Você está construindo constância no registro do sono. Pequenos ajustes de horário à noite já trazem ganhos reais de energia.";
+    }
+    return "Noites mais curtas acontecem na rotina. Registrar com sinceridade nos ajuda a cuidar da sua recuperação sem cobranças — cada noite é uma nova chance.";
+  }, [sonoHistorico.length, sonoMediaSemana, sonoHorasAlvo]);
 
   // Comparativo de medidas (última avaliação vs. avaliação anterior por campo)
   const ultimaMedida = measurements[0] || null;
@@ -362,11 +527,18 @@ export function MetasScreen({
         key: meta.key,
         label: meta.label,
         unit: meta.unit,
+        accent: meta.accent,
+        bgTint: meta.bgTint,
         atual: Number(atual),
         delta,
       };
     }).filter((item): item is NonNullable<typeof item> => item !== null);
   }, [ultimaMedida, measurements]);
+
+  const mensagemMedidasAcolhedora = useMemo(
+    () => getMensagemAcolhedoraMedidas(medidasComComparativo.map((m) => m.delta)),
+    [medidasComComparativo]
+  );
 
   // Resumo do padrão intestinal (Escala de Bristol)
   const resumoIntestino = useMemo(() => {
@@ -389,24 +561,48 @@ export function MetasScreen({
     let predominante = "Sem registros";
     let cor = "#64748b";
     let bg = "#f1f5f9";
+    let mensagem =
+      "Registrar o padrão intestinal ajuda a calibrar hidratação, fibras e conforto digestivo.";
 
     if (total > 0) {
       if (ideal >= constipacao && ideal >= diarreia) {
         predominante = "Padrão Ideal";
         cor = "#047857";
         bg = "#ecfdf5";
+        mensagem =
+          "Ótimo equilíbrio digestivo! Hidratação e fibras estão trabalhando a seu favor.";
       } else if (constipacao >= diarreia) {
-        predominante = "Tendência a Constipação";
+        predominante = "Ritmo mais lento";
         cor = "#b45309";
         bg = "#fffbeb";
+        mensagem =
+          "Um trânsito mais lento é comum em mudanças de rotina. Caprichar na água e nas fibras costuma ajudar bastante — converse com sua equipe se persistir.";
       } else {
-        predominante = "Tendência a Diarreia";
+        predominante = "Ritmo acelerado";
         cor = "#be123c";
         bg = "#fff1f2";
+        mensagem =
+          "Oscilações digestivas acontecem. Mantenha-se bem hidratado(a) e siga registrando para sua equipe ajustar o plano com carinho.";
       }
     }
 
-    return { total, ideal, constipacao, diarreia, predominante, cor, bg };
+    const pctIdeal = total > 0 ? Math.round((ideal / total) * 100) : 0;
+    const pctConstip = total > 0 ? Math.round((constipacao / total) * 100) : 0;
+    const pctDiarreia = total > 0 ? Math.max(0, 100 - pctIdeal - pctConstip) : 0;
+
+    return {
+      total,
+      ideal,
+      constipacao,
+      diarreia,
+      predominante,
+      cor,
+      bg,
+      mensagem,
+      pctIdeal,
+      pctConstip,
+      pctDiarreia,
+    };
   }, [intestinoHistorico]);
 
   const alvosGlicemicos = useMemo(
@@ -414,18 +610,99 @@ export function MetasScreen({
     [mapaGlicemico?.protocolo]
   );
 
-  // Fonte única de verdade para KPIs de resumo e lista individual de medições
   const resumoGlicemiaClinico = useMemo(
     () => resumirGlicemiasClinicas(glicemiaHistorico, alvosGlicemicos),
     [glicemiaHistorico, alvosGlicemicos]
   );
 
+  const mensagemGlicemiaAcolhedora = useMemo(
+    () =>
+      getMensagemAcolhedoraGlicemia(
+        resumoGlicemiaClinico.percentualNoAlvo,
+        resumoGlicemiaClinico.totalMedicoes,
+        resumoGlicemiaClinico.foraDoAlvo
+      ),
+    [resumoGlicemiaClinico]
+  );
+
+  // Gráfico 4: Tendência Glicêmica com Faixa-Alvo Sombreada (SVG)
+  const glicemiaChart = useMemo(() => {
+    const pts = [...glicemiaHistorico].slice(0, 10).reverse();
+    if (pts.length < 2) return null;
+
+    const w = Math.max(chartWidth, 220);
+    const h = 96;
+    const padX = 14;
+    const padY = 12;
+    const usableW = w - padX * 2;
+    const usableH = h - padY * 2;
+
+    const vals = pts.map((p) => p.valor);
+    const minVal = Math.min(60, ...vals) - 5;
+    const maxVal = Math.max(alvosGlicemicos.alvoPosMax + 20, ...vals) + 10;
+    const span = Math.max(maxVal - minVal, 40);
+
+    const toY = (v: number) => padY + (1 - (v - minVal) / span) * usableH;
+
+    const bandTopY = toY(alvosGlicemicos.alvoPosMax);
+    const bandBottomY = toY(alvosGlicemicos.alvoJejumMin);
+
+    const coords = pts.map((p, idx) => {
+      const c = classificarGlicemiaClinica(
+        p.valor,
+        p.momentoClinico ?? p.momento,
+        alvosGlicemicos
+      );
+      return {
+        x: padX + (idx / (pts.length - 1)) * usableW,
+        y: toY(p.valor),
+        valor: p.valor,
+        dotColor: c.dotColor,
+      };
+    });
+
+    const polylinePoints = coords
+      .map((c) => `${c.x.toFixed(1)},${c.y.toFixed(1)}`)
+      .join(" ");
+
+    return {
+      width: w,
+      height: h,
+      bandTopY,
+      bandHeight: Math.max(8, bandBottomY - bandTopY),
+      coords,
+      polylinePoints,
+    };
+  }, [glicemiaHistorico, alvosGlicemicos, chartWidth]);
+
+  // Gráfico 6: Anel Circular de Adesão aos Treinos (SVG)
+  const treinoPct = treinos?.adesao?.porcentagemAdesao ?? 0;
+  const treinoRingSize = 68;
+  const treinoRingStroke = 7;
+  const treinoRingRadius = (treinoRingSize - treinoRingStroke) / 2;
+  const treinoRingCirc = 2 * Math.PI * treinoRingRadius;
+  const treinoRingOffset =
+    treinoRingCirc - (treinoRingCirc * Math.min(100, Math.max(0, treinoPct))) / 100;
+
+  const mensagemTreinoAcolhedora = useMemo(() => {
+    if (treinoPct >= 75) {
+      return "Excelente constância de movimento! Seu ritmo de treinos está fortalecendo sua saúde e disposição.";
+    }
+    if (treinoPct >= 40) {
+      return "Bom progresso! Cada treino concluído soma pontos reais para sua saúde — continue no seu ritmo.";
+    }
+    return "Recomeçar ou adaptar o ritmo faz parte de qualquer jornada. Mesmo sessões curtas já trazem benefícios importantes!";
+  }, [treinoPct]);
+
+  const mostrarBlocoGlicemia =
+    Boolean(mapaGlicemico?.protocolo?.ativo) || glicemiaHistorico.length > 0;
+
   return (
     <View style={styles.root}>
-      {/* HEADER ESCURO EXECUTIVO (SEM VOLTAR) */}
+      {/* HEADER ESCURO EXECUTIVO */}
       <StandardHeader
         title="Evolução"
-        subtitle="Espelho vivo do seu prontuário"
+        subtitle="Sua jornada de saúde com clareza e acolhimento"
         rightElement={
           <View style={styles.headerObjetivoPill}>
             <Text style={styles.headerObjetivoText}>
@@ -456,9 +733,53 @@ export function MetasScreen({
           }
         >
           {/* ====================================================== */}
-          {/* BLOCO 1: RESUMO DE PESO (ORIENTADO AO OBJETIVO)        */}
+          {/* HERO COLORIDO DE RESUMO DA JORNADA                     */}
           {/* ====================================================== */}
-          <View style={styles.card}>
+          <View style={styles.heroCard}>
+            <View style={styles.heroTopRow}>
+              <View style={styles.heroSparkBadge}>
+                <Sparkles size={13} color="#0f766e" />
+                <Text style={styles.heroSparkText}>SEU RITMO DE CUIDADO</Text>
+              </View>
+            </View>
+            <Text style={styles.heroMessage}>
+              Evolução real acontece em curvas suaves, não em linha reta. Cada
+              registro ajuda você e a equipe Clínica FAAZ a cuidarem melhor de
+              você.
+            </Text>
+
+            <View style={styles.heroPillsGrid}>
+              <View style={[styles.heroMiniTile, { backgroundColor: "#f0fdfa", borderColor: "#99f6e4" }]}>
+                <Text style={[styles.heroMiniLabel, { color: "#0f766e" }]}>Peso</Text>
+                <Text style={styles.heroMiniVal} numberOfLines={1}>
+                  {formatKg(pesoEvolucao.pesoAtualKg)}
+                </Text>
+              </View>
+              <View style={[styles.heroMiniTile, { backgroundColor: "#eef2ff", borderColor: "#c7d2fe" }]}>
+                <Text style={[styles.heroMiniLabel, { color: "#4338ca" }]}>Sono 7d</Text>
+                <Text style={styles.heroMiniVal} numberOfLines={1}>
+                  {sonoMediaSemana > 0 ? formatHorasBr(sonoMediaSemana) : "--"}
+                </Text>
+              </View>
+              <View style={[styles.heroMiniTile, { backgroundColor: "#fff7ed", borderColor: "#fed7aa" }]}>
+                <Text style={[styles.heroMiniLabel, { color: "#c2410c" }]}>Treinos</Text>
+                <Text style={styles.heroMiniVal} numberOfLines={1}>
+                  {treinoPct}%
+                </Text>
+              </View>
+              <View style={[styles.heroMiniTile, { backgroundColor: "#f0f9ff", borderColor: "#bae6fd" }]}>
+                <Text style={[styles.heroMiniLabel, { color: "#0369a1" }]}>Medidas</Text>
+                <Text style={styles.heroMiniVal} numberOfLines={1}>
+                  {measurements.length > 0 ? `${measurements.length} reg.` : "--"}
+                </Text>
+              </View>
+            </View>
+          </View>
+
+          {/* ====================================================== */}
+          {/* BLOCO 1: EVOLUÇÃO DE PESO (ÁREA + LINHA + META)        */}
+          {/* ====================================================== */}
+          <View style={[styles.card, { borderTopWidth: 3, borderTopColor: "#0d9488" }]}>
             <View style={styles.cardHeaderRow}>
               <View style={styles.cardTitleGroup}>
                 <View style={[styles.iconBox, { backgroundColor: "#f0fdfa" }]}>
@@ -472,7 +793,11 @@ export function MetasScreen({
                 </View>
               </View>
 
-              {variacaoPeso ? (
+              {pesoEvolucao.pesouHoje ? (
+                <View style={styles.doneTodayPill}>
+                  <Text style={styles.doneTodayPillText}>✓ Feito hoje</Text>
+                </View>
+              ) : variacaoPeso ? (
                 <View
                   style={[
                     styles.statusPill,
@@ -494,7 +819,6 @@ export function MetasScreen({
               ) : null}
             </View>
 
-            {/* Métricas limpas sem truncamento */}
             <View style={styles.weightMetricsGrid}>
               <View style={styles.weightMetricCell}>
                 <Text style={styles.metricLabel}>Inicial</Text>
@@ -508,9 +832,9 @@ export function MetasScreen({
                   {formatKg(pesoEvolucao.pesoAtualKg)}
                 </Text>
               </View>
-              <View style={styles.weightMetricCell}>
-                <Text style={styles.metricLabel}>Meta</Text>
-                <Text style={styles.metricValue}>
+              <View style={[styles.weightMetricCell, { backgroundColor: "#f5f3ff", borderColor: "#ddd6fe" }]}>
+                <Text style={[styles.metricLabel, { color: "#6d28d9" }]}>Meta</Text>
+                <Text style={[styles.metricValue, { color: "#5b21b6" }]}>
                   {pesoEvolucao.pesoAlvoKg > 0
                     ? formatKg(pesoEvolucao.pesoAlvoKg)
                     : "A definir"}
@@ -527,10 +851,10 @@ export function MetasScreen({
               </View>
             ) : null}
 
-            {/* Gráfico de linha temporal */}
+            {/* Gráfico de Área + Linha Temporal */}
             {weightChart ? (
               <View
-                style={styles.chartContainer}
+                style={styles.chartContainerTeal}
                 onLayout={(e) => {
                   const w = Math.floor(e.nativeEvent.layout.width - 16);
                   if (w > 120 && Math.abs(w - chartWidth) > 4) {
@@ -539,11 +863,32 @@ export function MetasScreen({
                 }}
               >
                 <Svg width={weightChart.width} height={weightChart.height}>
+                  <Defs>
+                    <LinearGradient id="weightAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                      <Stop offset="0%" stopColor="#14b8a6" stopOpacity="0.32" />
+                      <Stop offset="100%" stopColor="#14b8a6" stopOpacity="0.02" />
+                    </LinearGradient>
+                  </Defs>
+
+                  {weightChart.metaY !== null ? (
+                    <SvgLine
+                      x1={14}
+                      y1={weightChart.metaY}
+                      x2={weightChart.width - 14}
+                      y2={weightChart.metaY}
+                      stroke="#7c3aed"
+                      strokeWidth={1.4}
+                      strokeDasharray="4 4"
+                      strokeOpacity={0.75}
+                    />
+                  ) : null}
+
+                  <Path d={weightChart.areaPath} fill="url(#weightAreaGrad)" />
                   <Polyline
                     points={weightChart.polylinePoints}
                     fill="none"
-                    stroke="#0f766e"
-                    strokeWidth={2.5}
+                    stroke="#0d9488"
+                    strokeWidth={2.8}
                     strokeLinecap="round"
                     strokeLinejoin="round"
                   />
@@ -552,14 +897,14 @@ export function MetasScreen({
                       key={idx}
                       cx={c.x}
                       cy={c.y}
-                      r={idx === weightChart.coords.length - 1 ? 4.5 : 3}
+                      r={idx === weightChart.coords.length - 1 ? 5 : 3.2}
                       fill={
                         idx === weightChart.coords.length - 1
                           ? "#0f766e"
                           : "#ffffff"
                       }
-                      stroke="#0f766e"
-                      strokeWidth={2}
+                      stroke="#0d9488"
+                      strokeWidth={2.2}
                     />
                   ))}
                 </Svg>
@@ -579,7 +924,9 @@ export function MetasScreen({
               </View>
             ) : null}
 
-            <Text style={styles.clinicalNote}>{objetivoConfig.mensagemPeso}</Text>
+            <View style={styles.warmNoteTeal}>
+              <Text style={styles.warmNoteTealText}>{mensagemAcolhedoraPeso}</Text>
+            </View>
 
             <TouchableOpacity
               activeOpacity={0.82}
@@ -587,14 +934,147 @@ export function MetasScreen({
               style={styles.primaryActionBtn}
             >
               <Scale size={15} color="#ffffff" />
-              <Text style={styles.primaryActionBtnText}>Atualizar Peso</Text>
+              <Text style={styles.primaryActionBtnText}>
+                {pesoEvolucao.pesouHoje ? "Editar Peso de Hoje" : "Atualizar Peso"}
+              </Text>
             </TouchableOpacity>
           </View>
 
           {/* ====================================================== */}
-          {/* BLOCO 2: MEDIDAS & COMPOSIÇÃO CORPORAL                 */}
+          {/* BLOCO 2: SONO & RECUPERAÇÃO (BARRAS 7D + METAS)        */}
           {/* ====================================================== */}
-          <View style={styles.card}>
+          <View style={[styles.card, { borderTopWidth: 3, borderTopColor: "#6366f1" }]}>
+            <View style={styles.cardHeaderRow}>
+              <View style={styles.cardTitleGroup}>
+                <View style={[styles.iconBox, { backgroundColor: "#eef2ff" }]}>
+                  <Moon size={16} color="#6366f1" />
+                </View>
+                <View style={styles.cardTitleTextCol}>
+                  <Text style={styles.cardTitle}>Sono & Recuperação</Text>
+                  <Text style={styles.cardSubtitle}>
+                    Meta prescrita: {formatHorasBr(sonoHorasAlvo)} / noite
+                  </Text>
+                </View>
+              </View>
+
+              {sonoHoje ? (
+                <View style={styles.doneTodayPill}>
+                  <Text style={styles.doneTodayPillText}>✓ Feito hoje</Text>
+                </View>
+              ) : (
+                <View style={[styles.neutralPill, { backgroundColor: "#eef2ff" }]}>
+                  <Text style={[styles.neutralPillText, { color: "#4338ca" }]}>
+                    7 dias
+                  </Text>
+                </View>
+              )}
+            </View>
+
+            <View style={styles.sleepKpiRow}>
+              <View style={styles.sleepKpiBox}>
+                <Text style={styles.sleepKpiLabel}>Hoje</Text>
+                <Text style={[styles.sleepKpiVal, { color: "#4338ca" }]}>
+                  {sonoHoje ? formatHorasBr(sonoHoje.horas) : "--"}
+                </Text>
+                <Text style={styles.sleepKpiSub}>
+                  {sonoHoje
+                    ? formatQualidadeSono(sonoHoje.qualidade)
+                    : "Ainda não registrado"}
+                </Text>
+              </View>
+              <View style={styles.sleepKpiBox}>
+                <Text style={styles.sleepKpiLabel}>Média 7 dias</Text>
+                <Text style={[styles.sleepKpiVal, { color: "#0f766e" }]}>
+                  {sonoMediaSemana > 0 ? formatHorasBr(sonoMediaSemana) : "--"}
+                </Text>
+                <Text style={styles.sleepKpiSub}>
+                  {sonoHistorico.length > 0
+                    ? `${sonoHistorico.length} ${
+                        sonoHistorico.length === 1 ? "noite" : "noites"
+                      }`
+                    : "Sem histórico"}
+                </Text>
+              </View>
+            </View>
+
+            {sleepBarChart ? (
+              <View
+                style={styles.chartContainerIndigo}
+                onLayout={(e) => {
+                  const w = Math.floor(e.nativeEvent.layout.width - 16);
+                  if (w > 120 && Math.abs(w - chartWidth) > 4) {
+                    setChartWidth(w);
+                  }
+                }}
+              >
+                <Svg width={sleepBarChart.width} height={sleepBarChart.height}>
+                  {sleepBarChart.targetY !== null ? (
+                    <SvgLine
+                      x1={8}
+                      y1={sleepBarChart.targetY}
+                      x2={sleepBarChart.width - 8}
+                      y2={sleepBarChart.targetY}
+                      stroke="#6366f1"
+                      strokeWidth={1.3}
+                      strokeDasharray="4 4"
+                      strokeOpacity={0.65}
+                    />
+                  ) : null}
+                  {sleepBarChart.bars.map((b, idx) => (
+                    <SvgRect
+                      key={`${b.data}-${idx}`}
+                      x={b.x}
+                      y={b.y}
+                      width={b.w}
+                      height={b.h}
+                      rx={6}
+                      ry={6}
+                      fill={b.fill}
+                    />
+                  ))}
+                </Svg>
+                <View style={styles.barLabelsRow}>
+                  {sleepBarChart.bars.map((b, idx) => (
+                    <View key={`${b.data}-lbl-${idx}`} style={styles.barLabelCol}>
+                      <Text style={styles.barValText}>
+                        {b.horas.toFixed(1).replace(".", ",")}
+                      </Text>
+                      <Text style={styles.barDayText}>{b.dia}</Text>
+                    </View>
+                  ))}
+                </View>
+              </View>
+            ) : (
+              <View style={styles.emptyBox}>
+                <Text style={styles.emptyText}>
+                  Registre suas horas dormidas e qualidade do sono para ver seu
+                  gráfico semanal aqui.
+                </Text>
+              </View>
+            )}
+
+            <View style={styles.warmNoteIndigo}>
+              <Text style={styles.warmNoteIndigoText}>
+                {mensagemSonoAcolhedora}
+              </Text>
+            </View>
+
+            <TouchableOpacity
+              activeOpacity={0.82}
+              onPress={() => onNavigateToCheckin?.("sono")}
+              style={styles.indigoActionBtn}
+            >
+              <Moon size={15} color="#4338ca" />
+              <Text style={styles.indigoActionBtnText}>
+                {sonoHoje ? "Editar Sono de Hoje" : "Registrar Sono de Hoje"}
+              </Text>
+            </TouchableOpacity>
+          </View>
+
+          {/* ====================================================== */}
+          {/* BLOCO 3: MEDIDAS & COMPOSIÇÃO CORPORAL                 */}
+          {/* ====================================================== */}
+          <View style={[styles.card, { borderTopWidth: 3, borderTopColor: "#0284c7" }]}>
             <View style={styles.cardHeaderRow}>
               <View style={styles.cardTitleGroup}>
                 <View style={[styles.iconBox, { backgroundColor: "#f0f9ff" }]}>
@@ -615,8 +1095,8 @@ export function MetasScreen({
               </View>
 
               {measurements.length > 0 ? (
-                <View style={styles.neutralPill}>
-                  <Text style={styles.neutralPillText}>
+                <View style={[styles.neutralPill, { backgroundColor: "#f0f9ff" }]}>
+                  <Text style={[styles.neutralPillText, { color: "#0369a1" }]}>
                     {measurements.length}{" "}
                     {measurements.length === 1 ? "reg." : "regs."}
                   </Text>
@@ -626,33 +1106,57 @@ export function MetasScreen({
 
             {medidasComComparativo.length > 0 ? (
               <View style={styles.measureGrid}>
-                {medidasComComparativo.map((item) => (
-                  <View key={item.key} style={styles.measureTile}>
-                    <Text style={styles.measureLabel}>{item.label}</Text>
-                    <Text style={styles.measureVal}>
-                      {item.atual.toFixed(1).replace(".", ",")} {item.unit}
-                    </Text>
-                    {item.delta !== null ? (
-                      <Text
-                        style={[
-                          styles.measureDelta,
-                          {
-                            color:
-                              Math.abs(item.delta) < 0.05
-                                ? "#64748b"
-                                : "#0f766e",
-                          },
-                        ]}
-                      >
-                        {item.delta > 0 ? "+" : ""}
-                        {item.delta.toFixed(1).replace(".", ",")} {item.unit} vs.
-                        ant.
+                {medidasComComparativo.map((item) => {
+                  const barPct = Math.min(
+                    100,
+                    Math.max(18, item.unit === "%" ? item.atual * 1.8 : item.atual * 0.75)
+                  );
+                  return (
+                    <View
+                      key={item.key}
+                      style={[
+                        styles.measureTile,
+                        { backgroundColor: item.bgTint, borderColor: "#e2e8f0" },
+                      ]}
+                    >
+                      <Text style={[styles.measureLabel, { color: item.accent }]}>
+                        {item.label}
                       </Text>
-                    ) : (
-                      <Text style={styles.measureDeltaMuted}>1º registro</Text>
-                    )}
-                  </View>
-                ))}
+                      <Text style={styles.measureVal}>
+                        {item.atual.toFixed(1).replace(".", ",")} {item.unit}
+                      </Text>
+                      <View style={styles.miniBarTrack}>
+                        <View
+                          style={[
+                            styles.miniBarFill,
+                            { width: `${barPct}%`, backgroundColor: item.accent },
+                          ]}
+                        />
+                      </View>
+                      {item.delta !== null ? (
+                        <Text
+                          style={[
+                            styles.measureDelta,
+                            {
+                              color:
+                                Math.abs(item.delta) < 0.05
+                                  ? "#64748b"
+                                  : item.delta < 0
+                                    ? "#047857"
+                                    : "#0369a1",
+                            },
+                          ]}
+                        >
+                          {item.delta > 0 ? "+" : ""}
+                          {item.delta.toFixed(1).replace(".", ",")} {item.unit}{" "}
+                          vs. ant.
+                        </Text>
+                      ) : (
+                        <Text style={styles.measureDeltaMuted}>1º registro</Text>
+                      )}
+                    </View>
+                  );
+                })}
               </View>
             ) : (
               <View style={styles.emptyBox}>
@@ -662,6 +1166,12 @@ export function MetasScreen({
                 </Text>
               </View>
             )}
+
+            <View style={styles.warmNoteSky}>
+              <Text style={styles.warmNoteSkyText}>
+                {mensagemMedidasAcolhedora}
+              </Text>
+            </View>
 
             <TouchableOpacity
               activeOpacity={0.8}
@@ -676,10 +1186,10 @@ export function MetasScreen({
           </View>
 
           {/* ====================================================== */}
-          {/* BLOCO 3: GLICEMIA — EXIBIDO SOMENTE QUANDO ATIVO       */}
+          {/* BLOCO 4: GLICEMIA (FAIXA-ALVO + TENDÊNCIA ACOLHEDORA)  */}
           {/* ====================================================== */}
-          {mapaGlicemico?.protocolo?.ativo ? (
-            <View style={styles.card}>
+          {mostrarBlocoGlicemia ? (
+            <View style={[styles.card, { borderTopWidth: 3, borderTopColor: "#f43f5e" }]}>
               <View style={styles.cardHeaderRow}>
                 <View style={styles.cardTitleGroup}>
                   <View style={[styles.iconBox, { backgroundColor: "#fff1f2" }]}>
@@ -706,7 +1216,7 @@ export function MetasScreen({
               </View>
 
               <View style={styles.kpiRow4}>
-                <View style={styles.kpiBox}>
+                <View style={[styles.kpiBox, { backgroundColor: "#f0f9ff", borderColor: "#bae6fd" }]}>
                   <Text style={styles.kpiLabel}>Média Jejum</Text>
                   <Text style={styles.kpiValue}>
                     {resumoGlicemiaClinico.mediaJejum !== null
@@ -715,7 +1225,7 @@ export function MetasScreen({
                   </Text>
                   <Text style={styles.kpiUnit}>mg/dL</Text>
                 </View>
-                <View style={styles.kpiBox}>
+                <View style={[styles.kpiBox, { backgroundColor: "#f5f3ff", borderColor: "#ddd6fe" }]}>
                   <Text style={styles.kpiLabel}>Média Pós</Text>
                   <Text style={styles.kpiValue}>
                     {resumoGlicemiaClinico.mediaPosPrandial !== null
@@ -724,7 +1234,7 @@ export function MetasScreen({
                   </Text>
                   <Text style={styles.kpiUnit}>mg/dL</Text>
                 </View>
-                <View style={styles.kpiBox}>
+                <View style={[styles.kpiBox, { backgroundColor: "#ecfdf5", borderColor: "#a7f3d0" }]}>
                   <Text style={styles.kpiLabel}>No Alvo</Text>
                   <Text style={[styles.kpiValue, { color: "#047857" }]}>
                     {resumoGlicemiaClinico.percentualNoAlvo !== null
@@ -735,27 +1245,67 @@ export function MetasScreen({
                     {resumoGlicemiaClinico.dentroDaMeta} ok
                   </Text>
                 </View>
-                <View style={styles.kpiBox}>
+                <View style={[styles.kpiBox, { backgroundColor: "#fffbeb", borderColor: "#fde68a" }]}>
                   <Text style={styles.kpiLabel}>Medições</Text>
-                  <Text
-                    style={[
-                      styles.kpiValue,
-                      resumoGlicemiaClinico.foraDoAlvo > 0 && {
-                        color:
-                          resumoGlicemiaClinico.alertasCriticos > 0
-                            ? "#be123c"
-                            : "#b45309",
-                      },
-                    ]}
-                  >
+                  <Text style={styles.kpiValue}>
                     {resumoGlicemiaClinico.totalMedicoes}
                   </Text>
-                  <Text style={styles.kpiUnit}>
-                    {resumoGlicemiaClinico.foraDoAlvo > 0
-                      ? `${resumoGlicemiaClinico.foraDoAlvo} fora`
-                      : "7 dias"}
+                  <Text style={styles.kpiUnit}>7 dias</Text>
+                </View>
+              </View>
+
+              {/* Gráfico de Tendência Glicêmica com Faixa-Alvo Sombreada */}
+              {glicemiaChart ? (
+                <View
+                  style={styles.chartContainerRose}
+                  onLayout={(e) => {
+                    const w = Math.floor(e.nativeEvent.layout.width - 16);
+                    if (w > 120 && Math.abs(w - chartWidth) > 4) {
+                      setChartWidth(w);
+                    }
+                  }}
+                >
+                  <Svg width={glicemiaChart.width} height={glicemiaChart.height}>
+                    <SvgRect
+                      x={10}
+                      y={glicemiaChart.bandTopY}
+                      width={glicemiaChart.width - 20}
+                      height={glicemiaChart.bandHeight}
+                      rx={8}
+                      fill="#10b981"
+                      fillOpacity={0.12}
+                    />
+                    <Polyline
+                      points={glicemiaChart.polylinePoints}
+                      fill="none"
+                      stroke="#fb7185"
+                      strokeWidth={2.2}
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                    {glicemiaChart.coords.map((c, idx) => (
+                      <SvgCircle
+                        key={idx}
+                        cx={c.x}
+                        cy={c.y}
+                        r={4}
+                        fill={c.dotColor}
+                        stroke="#ffffff"
+                        strokeWidth={1.6}
+                      />
+                    ))}
+                  </Svg>
+                  <Text style={styles.bandLegendText}>
+                    Faixa verde: zona-alvo ({alvosGlicemicos.alvoJejumMin}–
+                    {alvosGlicemicos.alvoPosMax} mg/dL)
                   </Text>
                 </View>
+              ) : null}
+
+              <View style={styles.warmNoteRose}>
+                <Text style={styles.warmNoteRoseText}>
+                  {mensagemGlicemiaAcolhedora}
+                </Text>
               </View>
 
               {glicemiaHistorico.length > 0 ? (
@@ -833,9 +1383,9 @@ export function MetasScreen({
           ) : null}
 
           {/* ====================================================== */}
-          {/* BLOCO 4: PADRÃO INTESTINAL — ESCALA DE BRISTOL         */}
+          {/* BLOCO 5: PADRÃO INTESTINAL — ESCALA DE BRISTOL         */}
           {/* ====================================================== */}
-          <View style={styles.card}>
+          <View style={[styles.card, { borderTopWidth: 3, borderTopColor: "#10b981" }]}>
             <View style={styles.cardHeaderRow}>
               <View style={styles.cardTitleGroup}>
                 <View style={[styles.iconBox, { backgroundColor: "#ecfdf5" }]}>
@@ -885,16 +1435,61 @@ export function MetasScreen({
                   Ideal: <Text style={styles.boldText}>{resumoIntestino.ideal}</Text>
                 </Text>
                 <Text style={styles.bristolCountItem}>
-                  Constip.:{" "}
+                  Lento:{" "}
                   <Text style={styles.boldText}>
                     {resumoIntestino.constipacao}
                   </Text>
                 </Text>
                 <Text style={styles.bristolCountItem}>
-                  Diarreia:{" "}
+                  Acelerado:{" "}
                   <Text style={styles.boldText}>{resumoIntestino.diarreia}</Text>
                 </Text>
               </View>
+            </View>
+
+            {/* Barra Empilhada Proporcional Colorida */}
+            {resumoIntestino.total > 0 ? (
+              <View style={styles.stackedBarTrack}>
+                {resumoIntestino.pctIdeal > 0 ? (
+                  <View
+                    style={[
+                      styles.stackedSegment,
+                      {
+                        width: `${resumoIntestino.pctIdeal}%`,
+                        backgroundColor: "#10b981",
+                      },
+                    ]}
+                  />
+                ) : null}
+                {resumoIntestino.pctConstip > 0 ? (
+                  <View
+                    style={[
+                      styles.stackedSegment,
+                      {
+                        width: `${resumoIntestino.pctConstip}%`,
+                        backgroundColor: "#f59e0b",
+                      },
+                    ]}
+                  />
+                ) : null}
+                {resumoIntestino.pctDiarreia > 0 ? (
+                  <View
+                    style={[
+                      styles.stackedSegment,
+                      {
+                        width: `${resumoIntestino.pctDiarreia}%`,
+                        backgroundColor: "#fb7185",
+                      },
+                    ]}
+                  />
+                ) : null}
+              </View>
+            ) : null}
+
+            <View style={styles.warmNoteEmerald}>
+              <Text style={styles.warmNoteEmeraldText}>
+                {resumoIntestino.mensagem}
+              </Text>
             </View>
 
             {intestinoHistorico.length > 0 ? (
@@ -950,13 +1545,13 @@ export function MetasScreen({
           </View>
 
           {/* ====================================================== */}
-          {/* BLOCO 5: ADESÃO AOS TREINOS — 30 DIAS                  */}
+          {/* BLOCO 6: ADESÃO AOS TREINOS — 30D (ANEL CIRCULAR SVG)  */}
           {/* ====================================================== */}
-          <View style={styles.card}>
+          <View style={[styles.card, { borderTopWidth: 3, borderTopColor: "#f59e0b" }]}>
             <View style={styles.cardHeaderRow}>
               <View style={styles.cardTitleGroup}>
-                <View style={[styles.iconBox, { backgroundColor: "#f0fdfa" }]}>
-                  <Dumbbell size={16} color="#0f766e" />
+                <View style={[styles.iconBox, { backgroundColor: "#fff7ed" }]}>
+                  <Dumbbell size={16} color="#ea580c" />
                 </View>
                 <View style={styles.cardTitleTextCol}>
                   <Text style={styles.cardTitle}>Adesão aos Treinos — 30d</Text>
@@ -966,37 +1561,60 @@ export function MetasScreen({
                 </View>
               </View>
 
-              <View style={styles.adherenceBadge}>
-                <Text style={styles.adherenceBadgeText}>
-                  {treinos?.adesao?.porcentagemAdesao ?? 0}%
+              <View style={[styles.adherenceBadge, { backgroundColor: "#fff7ed", borderColor: "#fed7aa" }]}>
+                <Text style={[styles.adherenceBadgeText, { color: "#c2410c" }]}>
+                  {treinoPct}%
                 </Text>
               </View>
             </View>
 
-            <View style={styles.progressTrack}>
-              <View
-                style={[
-                  styles.progressFill,
-                  {
-                    width: `${treinos?.adesao?.porcentagemAdesao ?? 0}%`,
-                    backgroundColor: "#0f766e",
-                  },
-                ]}
-              />
-            </View>
+            <View style={styles.workoutRingRow}>
+              <View style={styles.workoutRingWrap}>
+                <Svg width={treinoRingSize} height={treinoRingSize}>
+                  <SvgCircle
+                    cx={treinoRingSize / 2}
+                    cy={treinoRingSize / 2}
+                    r={treinoRingRadius}
+                    stroke="#ffedd5"
+                    strokeWidth={treinoRingStroke}
+                    fill="none"
+                  />
+                  {treinoPct > 0 ? (
+                    <SvgCircle
+                      cx={treinoRingSize / 2}
+                      cy={treinoRingSize / 2}
+                      r={treinoRingRadius}
+                      stroke="#f97316"
+                      strokeWidth={treinoRingStroke}
+                      strokeDasharray={`${treinoRingCirc} ${treinoRingCirc}`}
+                      strokeDashoffset={treinoRingOffset}
+                      strokeLinecap="round"
+                      fill="none"
+                      transform={`rotate(-90 ${treinoRingSize / 2} ${treinoRingSize / 2})`}
+                    />
+                  ) : null}
+                </Svg>
+                <View style={styles.workoutRingCenter}>
+                  <Text style={styles.workoutRingText}>{treinoPct}%</Text>
+                </View>
+              </View>
 
-            <View style={styles.workoutStatsRow}>
-              <View style={styles.workoutStatItem}>
-                <Calendar size={13} color="#0f766e" />
-                <Text style={styles.workoutStatText}>
-                  <Text style={styles.boldText}>
-                    {treinos?.adesao?.diasAtivosUltimos30Dias ?? 0}
-                  </Text>{" "}
-                  de{" "}
-                  <Text style={styles.boldText}>
-                    {treinos?.adesao?.metaEsperada30Dias ?? 13}
-                  </Text>{" "}
-                  dias esperados
+              <View style={{ flex: 1, gap: 6 }}>
+                <View style={styles.workoutStatItem}>
+                  <Calendar size={14} color="#ea580c" />
+                  <Text style={styles.workoutStatText}>
+                    <Text style={styles.boldText}>
+                      {treinos?.adesao?.diasAtivosUltimos30Dias ?? 0}
+                    </Text>{" "}
+                    de{" "}
+                    <Text style={styles.boldText}>
+                      {treinos?.adesao?.metaEsperada30Dias ?? 13}
+                    </Text>{" "}
+                    dias ativos nos últimos 30d
+                  </Text>
+                </View>
+                <Text style={styles.workoutGentleSub}>
+                  {mensagemTreinoAcolhedora}
                 </Text>
               </View>
             </View>
@@ -1043,10 +1661,6 @@ export function MetasScreen({
                 ) : null}
               </View>
             ) : null}
-
-            <Text style={styles.clinicalNote}>
-              {objetivoConfig.mensagemTreino}
-            </Text>
           </View>
         </ScrollView>
       )}
@@ -1056,6 +1670,7 @@ export function MetasScreen({
         visible={isPesoModalOpen}
         pacienteId={realPacienteId}
         pesoAtual={pesoEvolucao.pesoAtualKg || null}
+        pesouHoje={pesoEvolucao.pesouHoje}
         topInset={insets.top}
         bottomInset={insets.bottom}
         onClose={() => setIsPesoModalOpen(false)}
@@ -1110,6 +1725,69 @@ const styles = StyleSheet.create({
     paddingBottom: 28,
     gap: 14,
   },
+  heroCard: {
+    backgroundColor: "#ffffff",
+    borderRadius: 18,
+    padding: 15,
+    borderWidth: 1,
+    borderColor: "#ccfbf1",
+    shadowColor: "#0f766e",
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.06,
+    shadowRadius: 8,
+    elevation: 2,
+    gap: 10,
+  },
+  heroTopRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  heroSparkBadge: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    backgroundColor: "#f0fdfa",
+    borderWidth: 1,
+    borderColor: "#99f6e4",
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+  },
+  heroSparkText: {
+    fontSize: 10,
+    fontWeight: "800",
+    color: "#0f766e",
+    letterSpacing: 0.6,
+  },
+  heroMessage: {
+    fontSize: 12.5,
+    color: "#334155",
+    lineHeight: 18.5,
+    fontWeight: "500",
+  },
+  heroPillsGrid: {
+    flexDirection: "row",
+    gap: 6,
+  },
+  heroMiniTile: {
+    flex: 1,
+    borderRadius: 12,
+    borderWidth: 1,
+    paddingVertical: 8,
+    paddingHorizontal: 6,
+    alignItems: "center",
+  },
+  heroMiniLabel: {
+    fontSize: 10,
+    fontWeight: "700",
+  },
+  heroMiniVal: {
+    fontSize: 12.5,
+    fontWeight: "800",
+    color: "#0f172a",
+    marginTop: 2,
+  },
   card: {
     backgroundColor: "#ffffff",
     borderRadius: 18,
@@ -1158,6 +1836,20 @@ const styles = StyleSheet.create({
     fontSize: 12,
     color: "#64748b",
     marginTop: 1,
+  },
+  doneTodayPill: {
+    backgroundColor: "#ecfdf5",
+    borderWidth: 1,
+    borderColor: "#a7f3d0",
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 999,
+    flexShrink: 0,
+  },
+  doneTodayPillText: {
+    fontSize: 10.5,
+    fontWeight: "700",
+    color: "#047857",
   },
   statusPill: {
     paddingHorizontal: 10,
@@ -1241,12 +1933,33 @@ const styles = StyleSheet.create({
     fontWeight: "700",
     color: "#0f172a",
   },
-  chartContainer: {
-    backgroundColor: "#f8fafc",
-    borderRadius: 12,
+  chartContainerTeal: {
+    backgroundColor: "#f0fdfa",
+    borderRadius: 14,
     padding: 8,
     borderWidth: 1,
-    borderColor: "#f1f5f9",
+    borderColor: "#ccfbf1",
+  },
+  chartContainerIndigo: {
+    backgroundColor: "#f5f3ff",
+    borderRadius: 14,
+    padding: 8,
+    borderWidth: 1,
+    borderColor: "#e0e7ff",
+  },
+  chartContainerRose: {
+    backgroundColor: "#fff1f2",
+    borderRadius: 14,
+    padding: 8,
+    borderWidth: 1,
+    borderColor: "#ffe4e6",
+  },
+  bandLegendText: {
+    fontSize: 10.5,
+    fontWeight: "600",
+    color: "#047857",
+    textAlign: "center",
+    marginTop: 2,
   },
   chartLabelsRow: {
     flexDirection: "row",
@@ -1256,17 +1969,132 @@ const styles = StyleSheet.create({
   },
   chartAxisText: {
     fontSize: 11,
-    color: "#64748b",
+    color: "#475569",
   },
   chartAxisTextBold: {
     fontSize: 11,
     fontWeight: "700",
     color: "#0f766e",
   },
-  clinicalNote: {
+  sleepKpiRow: {
+    flexDirection: "row",
+    gap: 10,
+  },
+  sleepKpiBox: {
+    flex: 1,
+    backgroundColor: "#f8fafc",
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: "#e2e8f0",
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    alignItems: "center",
+  },
+  sleepKpiLabel: {
+    fontSize: 11,
+    fontWeight: "600",
+    color: "#64748b",
+  },
+  sleepKpiVal: {
+    fontSize: 20,
+    fontWeight: "800",
+    marginTop: 2,
+  },
+  sleepKpiSub: {
+    fontSize: 11,
+    color: "#64748b",
+    marginTop: 2,
+  },
+  barLabelsRow: {
+    flexDirection: "row",
+    justifyContent: "space-around",
+    paddingHorizontal: 6,
+    marginTop: 2,
+  },
+  barLabelCol: {
+    alignItems: "center",
+    flex: 1,
+  },
+  barValText: {
+    fontSize: 10,
+    fontWeight: "700",
+    color: "#312e81",
+  },
+  barDayText: {
+    fontSize: 10,
+    fontWeight: "600",
+    color: "#6366f1",
+    marginTop: 1,
+  },
+  warmNoteTeal: {
+    backgroundColor: "#f0fdfa",
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderWidth: 1,
+    borderColor: "#ccfbf1",
+  },
+  warmNoteTealText: {
     fontSize: 12,
-    color: "#475569",
+    color: "#115e59",
     lineHeight: 18,
+    fontWeight: "500",
+  },
+  warmNoteIndigo: {
+    backgroundColor: "#eef2ff",
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderWidth: 1,
+    borderColor: "#c7d2fe",
+  },
+  warmNoteIndigoText: {
+    fontSize: 12,
+    color: "#3730a3",
+    lineHeight: 18,
+    fontWeight: "500",
+  },
+  warmNoteSky: {
+    backgroundColor: "#f0f9ff",
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderWidth: 1,
+    borderColor: "#bae6fd",
+  },
+  warmNoteSkyText: {
+    fontSize: 12,
+    color: "#075985",
+    lineHeight: 18,
+    fontWeight: "500",
+  },
+  warmNoteRose: {
+    backgroundColor: "#fff1f2",
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderWidth: 1,
+    borderColor: "#fecdd3",
+  },
+  warmNoteRoseText: {
+    fontSize: 12,
+    color: "#9f1239",
+    lineHeight: 18,
+    fontWeight: "500",
+  },
+  warmNoteEmerald: {
+    backgroundColor: "#ecfdf5",
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderWidth: 1,
+    borderColor: "#a7f3d0",
+  },
+  warmNoteEmeraldText: {
+    fontSize: 12,
+    color: "#065f46",
+    lineHeight: 18,
+    fontWeight: "500",
   },
   primaryActionBtn: {
     flexDirection: "row",
@@ -1281,6 +2109,22 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: "700",
     color: "#ffffff",
+  },
+  indigoActionBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 7,
+    backgroundColor: "#eef2ff",
+    borderWidth: 1,
+    borderColor: "#c7d2fe",
+    paddingVertical: 11,
+    borderRadius: 12,
+  },
+  indigoActionBtnText: {
+    fontSize: 13,
+    fontWeight: "700",
+    color: "#4338ca",
   },
   secondaryActionBtn: {
     flexDirection: "row",
@@ -1314,24 +2158,34 @@ const styles = StyleSheet.create({
   },
   measureLabel: {
     fontSize: 11,
-    fontWeight: "600",
-    color: "#64748b",
+    fontWeight: "700",
   },
   measureVal: {
     fontSize: 16,
-    fontWeight: "700",
+    fontWeight: "800",
     color: "#0f172a",
     marginTop: 2,
+  },
+  miniBarTrack: {
+    height: 4,
+    borderRadius: 999,
+    backgroundColor: "rgba(148, 163, 184, 0.2)",
+    marginTop: 6,
+    overflow: "hidden",
+  },
+  miniBarFill: {
+    height: "100%",
+    borderRadius: 999,
   },
   measureDelta: {
     fontSize: 11,
     fontWeight: "600",
-    marginTop: 3,
+    marginTop: 5,
   },
   measureDeltaMuted: {
     fontSize: 11,
     color: "#94a3b8",
-    marginTop: 3,
+    marginTop: 5,
   },
   inlineAddBtn: {
     flexDirection: "row",
@@ -1377,7 +2231,7 @@ const styles = StyleSheet.create({
   },
   kpiUnit: {
     fontSize: 10,
-    color: "#94a3b8",
+    color: "#64748b",
     marginTop: 1,
   },
   listContainer: {
@@ -1474,6 +2328,18 @@ const styles = StyleSheet.create({
     fontWeight: "700",
     color: "#0f172a",
   },
+  stackedBarTrack: {
+    flexDirection: "row",
+    height: 10,
+    borderRadius: 999,
+    backgroundColor: "#f1f5f9",
+    overflow: "hidden",
+    gap: 2,
+  },
+  stackedSegment: {
+    height: "100%",
+    borderRadius: 999,
+  },
   bristolTypeBadge: {
     width: 30,
     height: 30,
@@ -1498,20 +2364,32 @@ const styles = StyleSheet.create({
     fontWeight: "800",
     color: "#0f766e",
   },
-  progressTrack: {
-    height: 8,
-    borderRadius: 999,
-    backgroundColor: "#f1f5f9",
-    overflow: "hidden",
-  },
-  progressFill: {
-    height: "100%",
-    borderRadius: 999,
-  },
-  workoutStatsRow: {
+  workoutRingRow: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
+    gap: 14,
+    backgroundColor: "#fffbeb",
+    borderRadius: 14,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: "#fde68a",
+  },
+  workoutRingWrap: {
+    width: 68,
+    height: 68,
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+  },
+  workoutRingCenter: {
+    position: "absolute",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  workoutRingText: {
+    fontSize: 14,
+    fontWeight: "800",
+    color: "#c2410c",
   },
   workoutStatItem: {
     flexDirection: "row",
@@ -1521,6 +2399,13 @@ const styles = StyleSheet.create({
   workoutStatText: {
     fontSize: 12.5,
     color: "#475569",
+    flex: 1,
+  },
+  workoutGentleSub: {
+    fontSize: 11.5,
+    color: "#9a3412",
+    lineHeight: 16.5,
+    fontWeight: "500",
   },
   directivesBox: {
     backgroundColor: "#f8fafc",

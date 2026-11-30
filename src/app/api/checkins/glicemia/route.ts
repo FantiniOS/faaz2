@@ -14,7 +14,6 @@ import { podeAcessarDadosClinicos } from "@/lib/auth-rbac";
 import { registrarAcessoNegado, registrarAuditoria } from "@/lib/audit-logger";
 import {
   formatarHoraBR,
-  getDataDiaBR,
   getInicioFimDiaBR,
   getIntervaloDiasBR,
   getPartesDataHoraBR,
@@ -196,18 +195,61 @@ export async function POST(req: NextRequest) {
     );
 
     const glicemiaRepo = await getRepository(RegistroGlicemiaEntity);
-    const salvo = await glicemiaRepo.save(
-      glicemiaRepo.create({
-        pacienteId: validPacienteId,
-        valor,
-        momento: momentoLegado,
-        momentoClinico: momentoClinicoResolvido,
-        contextoTags: contextoTagsStr,
-        dataRegistro: dataRegistroDate,
-      }),
-    );
+    const {
+      dataDia: diaRef,
+      inicioUtc: inicioDiaSlot,
+      fimUtc: fimDiaSlot,
+    } = getInicioFimDiaBR(dataRegistroDate);
 
-    // Se houver insulina com unidades > 0, vincula em REGISTROS_INSULINA
+    // Upsert por slot clínico no mesmo dia (America/Sao_Paulo):
+    // Medições em horários do protocolo (ex.: JEJUM, POS_CAFE...) atualizam o mesmo registro
+    // ao editar no mesmo dia; medições AVULSO permitem múltiplos registros no dia.
+    let salvo;
+    let atualizadoHoje = false;
+
+    if (momentoClinicoResolvido !== "AVULSO") {
+      const existenteSlot = await glicemiaRepo.findOne({
+        where: {
+          pacienteId: validPacienteId,
+          momentoClinico: momentoClinicoResolvido,
+          dataRegistro: Between(inicioDiaSlot, fimDiaSlot),
+        },
+        order: { dataRegistro: "DESC" },
+      });
+
+      if (existenteSlot) {
+        existenteSlot.valor = valor;
+        existenteSlot.momento = momentoLegado;
+        existenteSlot.contextoTags = contextoTagsStr;
+        existenteSlot.dataRegistro = dataRegistroDate;
+        salvo = await glicemiaRepo.save(existenteSlot);
+        atualizadoHoje = true;
+      } else {
+        salvo = await glicemiaRepo.save(
+          glicemiaRepo.create({
+            pacienteId: validPacienteId,
+            valor,
+            momento: momentoLegado,
+            momentoClinico: momentoClinicoResolvido,
+            contextoTags: contextoTagsStr,
+            dataRegistro: dataRegistroDate,
+          }),
+        );
+      }
+    } else {
+      salvo = await glicemiaRepo.save(
+        glicemiaRepo.create({
+          pacienteId: validPacienteId,
+          valor,
+          momento: momentoLegado,
+          momentoClinico: momentoClinicoResolvido,
+          contextoTags: contextoTagsStr,
+          dataRegistro: dataRegistroDate,
+        }),
+      );
+    }
+
+    // Se houver insulina com unidades > 0, vincula/atualiza em REGISTROS_INSULINA
     let insulinaRegistrada: {
       id: string;
       tipo: "RAPIDA" | "BASAL";
@@ -228,12 +270,28 @@ export async function POST(req: NextRequest) {
 
       const insSalva = await withRepositoryRetry(
         RegistroInsulinaEntity,
-        (repo) =>
-          repo.save(
+        async (repo) => {
+          const existenteIns = await repo.findOne({
+            where: {
+              pacienteId: validPacienteId,
+              registroGlicemiaId: salvo.id,
+            },
+          });
+          if (existenteIns) {
+            existenteIns.dataDia = diaRef;
+            existenteIns.aplicadoEm = dataRegistroDate;
+            existenteIns.tipo = tipoIns;
+            existenteIns.nomeInsulina = nomeIns;
+            existenteIns.unidades = unidadesNum;
+            existenteIns.momentoClinico = momentoClinicoResolvido;
+            existenteIns.observacao = obsIns;
+            return repo.save(existenteIns);
+          }
+          return repo.save(
             repo.create({
               pacienteId: validPacienteId,
               registroGlicemiaId: salvo.id,
-              dataDia: getDataDiaBR(dataRegistroDate),
+              dataDia: diaRef,
               aplicadoEm: dataRegistroDate,
               tipo: tipoIns,
               nomeInsulina: nomeIns,
@@ -241,7 +299,8 @@ export async function POST(req: NextRequest) {
               momentoClinico: momentoClinicoResolvido,
               observacao: obsIns,
             }),
-          ),
+          );
+        },
         { label: "checkins-glicemia:insulina-link" },
       );
 
@@ -300,7 +359,11 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(
       {
         success: true,
-        message: "Glicemia registrada com sucesso!",
+        atualizadoHoje,
+        dataReferencia: diaRef,
+        message: atualizadoHoje
+          ? "Glicemia de hoje atualizada com sucesso!"
+          : "Glicemia registrada com sucesso!",
         isCritico,
         tipoAlerta:
           valor < 70
@@ -324,7 +387,7 @@ export async function POST(req: NextRequest) {
           dataRegistro: new Date(salvo.dataRegistro).toISOString(),
         },
       },
-      { status: 201 },
+      { status: atualizadoHoje ? 200 : 201 },
     );
   } catch (error: unknown) {
     console.error("[API_CHECKINS_GLICEMIA_POST_ERROR]", error);

@@ -292,9 +292,31 @@ export interface BiometricMeasurementItem {
 
 export interface PacienteMedidasResponse {
   sucesso: boolean;
+  dataReferencia?: string;
+  mediuHoje?: boolean;
+  registroHoje?: MeasurementItem | null;
   total: number;
   medicoes: BiometricMeasurementItem[];
   measurements: MeasurementItem[];
+}
+
+export interface SonoCheckinItem {
+  id: string;
+  pacienteId: string;
+  horas: number;
+  qualidade: string;
+  observacao?: string | null;
+  data: string;
+}
+
+export interface SonoHistoricoResponse {
+  sucesso: boolean;
+  success?: boolean;
+  dataReferencia?: string;
+  temRegistroHoje?: boolean;
+  registroHoje?: SonoCheckinItem | null;
+  total: number;
+  checkins: SonoCheckinItem[];
 }
 
 export interface RegistrarMedidaPayload {
@@ -918,7 +940,18 @@ export const api = {
       qualidade: string;
       observacao?: string;
     }) {
-      return api.post("/checkin/sono", payload);
+      return api.post<{
+        sucesso: boolean;
+        success?: boolean;
+        atualizadoHoje?: boolean;
+        message?: string;
+        checkin?: SonoCheckinItem;
+      }>("/checkins/sono", payload);
+    },
+    getSonoHoje(pacienteId: string) {
+      return api.get<SonoHistoricoResponse>("/checkins/sono", {
+        params: { pacienteId },
+      });
     },
     registrarHidratacao(payload: {
       pacienteId: string;

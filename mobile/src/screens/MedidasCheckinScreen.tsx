@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   View,
   Text,
@@ -16,7 +16,7 @@ import { Ruler, Send, CheckCircle2, AlertTriangle } from "lucide-react-native";
 import { StandardHeader } from "../components/StandardHeader";
 import { usePatientAuth } from "../contexts/PatientAuthContext";
 import { api, MeasurementItem, RegistrarMedidaPayload } from "../services/api";
-import { formatarDataBR } from "../utils/dateBr";
+import { formatarDataBR, getDataBR, getHojeBR } from "../utils/dateBr";
 
 export interface MedidasCheckinScreenProps {
   pacienteId?: string;
@@ -140,17 +140,61 @@ export function MedidasCheckinScreen({
 
   const [form, setForm] = useState<FormState>(INITIAL_FORM);
   const [ultimaMedicao, setUltimaMedicao] = useState<MeasurementItem | null>(null);
+  const [jaFeitoHoje, setJaFeitoHoje] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const submittingRef = useRef<boolean>(false);
 
   useEffect(() => {
     if (!realPacienteId) return;
     let mounted = true;
+    const hojeBR = getHojeBR();
     api.pacientes
       .getMedidas(realPacienteId)
       .then((res) => {
-        if (mounted && Array.isArray(res?.measurements) && res.measurements.length > 0) {
-          setUltimaMedicao(res.measurements[0]);
+        if (!mounted || !Array.isArray(res?.measurements) || res.measurements.length === 0) {
+          return;
+        }
+        const latest = res.measurements[0];
+        setUltimaMedicao(latest);
+
+        const registroHoje =
+          res.registroHoje ??
+          (getDataBR(latest.measuredAt) === hojeBR ? latest : null);
+
+        if (registroHoje) {
+          setJaFeitoHoje(true);
+          setForm({
+            waist:
+              registroHoje.waist != null
+                ? String(registroHoje.waist).replace(".", ",")
+                : "",
+            abdomen:
+              registroHoje.abdomen != null
+                ? String(registroHoje.abdomen).replace(".", ",")
+                : "",
+            hips:
+              registroHoje.hips != null
+                ? String(registroHoje.hips).replace(".", ",")
+                : "",
+            rightArm:
+              registroHoje.rightArm != null
+                ? String(registroHoje.rightArm).replace(".", ",")
+                : "",
+            leftArm:
+              registroHoje.leftArm != null
+                ? String(registroHoje.leftArm).replace(".", ",")
+                : "",
+            rightThigh:
+              registroHoje.rightThigh != null
+                ? String(registroHoje.rightThigh).replace(".", ",")
+                : "",
+            leftThigh:
+              registroHoje.leftThigh != null
+                ? String(registroHoje.leftThigh).replace(".", ",")
+                : "",
+            notes: registroHoje.notes ?? "",
+          });
         }
       })
       .catch(() => {
@@ -168,7 +212,7 @@ export function MedidasCheckinScreen({
   }
 
   async function handleSalvar() {
-    if (isSubmitting || !realPacienteId) return;
+    if (submittingRef.current || isSubmitting || !realPacienteId) return;
     setErrorMsg(null);
 
     const payload: RegistrarMedidaPayload = {};
@@ -202,6 +246,7 @@ export function MedidasCheckinScreen({
       payload.notes = trimmedNotes;
     }
 
+    submittingRef.current = true;
     setIsSubmitting(true);
     try {
       const res = await api.pacientes.registrarMedida(realPacienteId, payload);
@@ -209,11 +254,17 @@ export function MedidasCheckinScreen({
         onSuccess?.(res.measurement);
       }
 
-      const feedback = "Circunferências sincronizadas com o seu prontuário.";
+      const atualizado = Boolean((res as any)?.atualizadoHoje || jaFeitoHoje);
+      const feedback = atualizado
+        ? "Medidas corporais de hoje atualizadas sem duplicar registros."
+        : "Circunferências sincronizadas com o seu prontuário.";
       if (Platform.OS === "web" && typeof alert === "function") {
         alert(feedback);
       } else {
-        Alert.alert("Medidas registradas", feedback);
+        Alert.alert(
+          atualizado ? "Medidas atualizadas" : "Medidas registradas",
+          feedback
+        );
       }
       onBack();
     } catch (err: any) {
@@ -221,6 +272,7 @@ export function MedidasCheckinScreen({
         err?.message || "Não foi possível salvar suas medidas. Verifique a conexão."
       );
     } finally {
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
   }
@@ -300,7 +352,14 @@ export function MedidasCheckinScreen({
           </View>
         </View>
 
-        {ultimaMedicao ? (
+        {jaFeitoHoje ? (
+          <View style={styles.doneTodayBanner}>
+            <CheckCircle2 size={15} color="#047857" />
+            <Text style={styles.doneTodayText}>
+              ✓ Feito hoje — salvar atualiza o registro do dia sem duplicar
+            </Text>
+          </View>
+        ) : ultimaMedicao ? (
           <View style={styles.lastRecordPill}>
             <CheckCircle2 size={14} color="#0f766e" />
             <Text style={styles.lastRecordText}>
@@ -356,7 +415,9 @@ export function MedidasCheckinScreen({
           ) : (
             <>
               <Send size={16} color="#ffffff" />
-              <Text style={styles.submitText}>Salvar Medidas</Text>
+              <Text style={styles.submitText}>
+                {jaFeitoHoje ? "Atualizar Medidas de Hoje" : "Salvar Medidas"}
+              </Text>
             </>
           )}
         </TouchableOpacity>
@@ -406,6 +467,24 @@ const styles = StyleSheet.create({
   infoText: {
     fontSize: 12,
     color: "#475569",
+    lineHeight: 17,
+  },
+  doneTodayBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: "#ecfdf5",
+    borderWidth: 1,
+    borderColor: "#a7f3d0",
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 12,
+  },
+  doneTodayText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: "600",
+    color: "#047857",
     lineHeight: 17,
   },
   lastRecordPill: {

@@ -1,22 +1,16 @@
-import React, { useState } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   View,
   Text,
-  Image,
   ScrollView,
   TouchableOpacity,
-  StatusBar,
   Alert,
   ActivityIndicator,
   Platform,
 } from "react-native";
-import logoFaaz from "../assets/logo.png";
-import { SafeAreaView } from "react-native-safe-area-context";
 import {
-  ArrowLeft,
   CheckCircle2,
   Sparkles,
-  Info,
   Send,
 } from "lucide-react-native";
 import { usePatientAuth } from "../contexts/PatientAuthContext";
@@ -93,15 +87,44 @@ export function BristolCheckinScreen({
   onSuccess,
 }: BristolCheckinScreenProps) {
   const { paciente } = usePatientAuth();
-  const realPacienteId = paciente?.id || "64c92488-a3be-465e-9af8-9553eb12a07c";
-  const nomePaciente = paciente?.nome || "Carlos Fantini";
+  const realPacienteId = paciente?.id || "";
+  const nomePaciente = paciente?.nome || "Paciente";
 
   const [selectedTipo, setSelectedTipo] = useState<number>(4); // Default no ideal
   const [sintoma, setSintoma] = useState<string>("Nenhum");
+  const [jaFeitoHoje, setJaFeitoHoje] = useState<boolean>(false);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const submittingRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    if (!realPacienteId) return;
+    let active = true;
+    api.checkins
+      .getHistoricoIntestino(realPacienteId, 5)
+      .then((res) => {
+        if (!active || !res?.ultimoRegistroHoje) return;
+        const hoje = res.ultimoRegistroHoje;
+        setJaFeitoHoje(true);
+        if (hoje.tipoBristol >= 1 && hoje.tipoBristol <= 7) {
+          setSelectedTipo(hoje.tipoBristol);
+        }
+        if (Array.isArray(hoje.sintomas) && hoje.sintomas.length > 0) {
+          setSintoma(hoje.sintomas[0]);
+        } else {
+          setSintoma("Nenhum");
+        }
+      })
+      .catch(() => {
+        // Segue com padrão inicial
+      });
+    return () => {
+      active = false;
+    };
+  }, [realPacienteId]);
 
   async function handleSalvar() {
-    if (isSubmitting) return;
+    if (submittingRef.current || isSubmitting || !realPacienteId) return;
+    submittingRef.current = true;
     setIsSubmitting(true);
 
     const categoria =
@@ -114,37 +137,38 @@ export function BristolCheckinScreen({
     const sintomasArray = sintoma !== "Nenhum" ? [sintoma] : [];
 
     try {
-      await api.checkins.registrarIntestino({
+      const res = await api.checkins.registrarIntestino({
         pacienteId: realPacienteId,
         tipoBristol: selectedTipo,
         categoria,
         sintomas: sintomasArray,
       });
 
-      // 3. Re-fetch e Reatividade de Interface
       if (onSuccess) {
         onSuccess(selectedTipo);
       }
 
-      // 2. Feedback visual nativo rápido
-      const feedbackMsg = `Registro intestinal sincronizado com sucesso com o prontuário de ${nomePaciente}.`;
-      if (typeof alert === "function") {
+      const atualizado = Boolean(res?.atualizadoHoje || jaFeitoHoje);
+      const feedbackMsg = atualizado
+        ? `Check-in intestinal de hoje atualizado para Tipo ${selectedTipo} sem duplicar registros.`
+        : `Registro intestinal sincronizado com sucesso com o prontuário de ${nomePaciente}.`;
+      if (Platform.OS === "web" && typeof alert === "function") {
         alert(feedbackMsg);
       } else {
-        Alert.alert("Sucesso", feedbackMsg);
+        Alert.alert(atualizado ? "Registro atualizado" : "Sucesso", feedbackMsg);
       }
 
-      // Desmontagem automática e imediata
       onBack();
     } catch (err: any) {
       const errorMsg =
         err?.message || "Não foi possível sincronizar o registro. Verifique a conexão.";
-      if (typeof alert === "function") {
+      if (Platform.OS === "web" && typeof alert === "function") {
         alert(errorMsg);
       } else {
         Alert.alert("Falha no Registro", errorMsg);
       }
     } finally {
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
   }
@@ -177,6 +201,15 @@ export function BristolCheckinScreen({
             informação ajuda seu médico a ajustar suas fibras, água e probióticos!
           </Text>
         </View>
+
+        {jaFeitoHoje ? (
+          <View className="flex-row items-center gap-2 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-2.5 mb-4">
+            <CheckCircle2 size={15} color="#047857" />
+            <Text className="flex-1 text-xs font-semibold text-emerald-800">
+              ✓ Feito hoje — salvar atualiza o registro de hoje sem duplicar
+            </Text>
+          </View>
+        ) : null}
 
         {/* LISTA DAS OPÇÕES LEIGAS (BRISTOL) */}
         <Text className="text-xs font-semibold text-slate-500 uppercase tracking-wider mb-2.5">
@@ -308,7 +341,7 @@ export function BristolCheckinScreen({
             <>
               <Send size={18} color="#ffffff" />
               <Text className="text-sm font-semibold text-white">
-                SALVAR REGISTRO
+                {jaFeitoHoje ? "ATUALIZAR REGISTRO DE HOJE" : "SALVAR REGISTRO"}
               </Text>
             </>
           )}

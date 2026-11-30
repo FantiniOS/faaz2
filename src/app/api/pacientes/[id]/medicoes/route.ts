@@ -2,14 +2,19 @@ export const dynamic = "force-dynamic";
 
 import { NextRequest, NextResponse } from "next/server";
 import { revalidatePath } from "next/cache";
-import { IsNull } from "typeorm";
+import { Between, IsNull } from "typeorm";
 import { getRepository } from "@/lib/db/data-source";
 import {
   BiometricMeasurementEntity,
   MeasurementEntity,
   PatientEntity,
 } from "@/lib/db/entities";
-import { criarDataBR, toIsoUtc } from "@/lib/date-br";
+import {
+  criarDataBR,
+  getDataDiaBR,
+  getInicioFimDiaBR,
+  toIsoUtc,
+} from "@/lib/date-br";
 
 const PATIENT_APP_CREATED_BY = "PATIENT_APP_SELF_REPORT";
 
@@ -80,9 +85,16 @@ export async function GET(
       createdBy: m.createdBy ?? null,
     }));
 
+    const hojeBR = getDataDiaBR();
+    const registroHoje =
+      measurements.find((m) => getDataDiaBR(m.measuredAt) === hojeBR) ?? null;
+
     return NextResponse.json(
       {
         sucesso: true,
+        dataReferencia: hojeBR,
+        mediuHoje: Boolean(registroHoje),
+        registroHoje,
         total: medicoes.length,
         medicoes,
         measurements,
@@ -222,22 +234,59 @@ export async function POST(
       );
     }
 
-    const created = await measurementRepo.save(
-      measurementRepo.create({
+    const {
+      dataDia: diaRef,
+      inicioUtc,
+      fimUtc,
+    } = getInicioFimDiaBR(measuredAtDate);
+
+    // Upsert diário (America/Sao_Paulo): edita registro do app no mesmo dia
+    // mesclando apenas campos preenchidos, sem sobrescrever aferições da equipe médica.
+    const existenteHoje = await measurementRepo.findOne({
+      where: {
         patientId: paciente.id,
-        measuredAt: measuredAtDate,
-        bodyFatPercentage,
-        waist,
-        abdomen,
-        hips,
-        rightArm,
-        leftArm,
-        rightThigh,
-        leftThigh,
-        notes,
         createdBy: PATIENT_APP_CREATED_BY,
-      }),
-    );
+        measuredAt: Between(inicioUtc, fimUtc),
+      },
+      order: { measuredAt: "DESC" },
+    });
+
+    let created;
+    let atualizadoHoje = false;
+
+    if (existenteHoje) {
+      existenteHoje.measuredAt = measuredAtDate;
+      if (bodyFatPercentage !== null) {
+        existenteHoje.bodyFatPercentage = bodyFatPercentage;
+      }
+      if (waist !== null) existenteHoje.waist = waist;
+      if (abdomen !== null) existenteHoje.abdomen = abdomen;
+      if (hips !== null) existenteHoje.hips = hips;
+      if (rightArm !== null) existenteHoje.rightArm = rightArm;
+      if (leftArm !== null) existenteHoje.leftArm = leftArm;
+      if (rightThigh !== null) existenteHoje.rightThigh = rightThigh;
+      if (leftThigh !== null) existenteHoje.leftThigh = leftThigh;
+      if (notes !== null) existenteHoje.notes = notes;
+      created = await measurementRepo.save(existenteHoje);
+      atualizadoHoje = true;
+    } else {
+      created = await measurementRepo.save(
+        measurementRepo.create({
+          patientId: paciente.id,
+          measuredAt: measuredAtDate,
+          bodyFatPercentage,
+          waist,
+          abdomen,
+          hips,
+          rightArm,
+          leftArm,
+          rightThigh,
+          leftThigh,
+          notes,
+          createdBy: PATIENT_APP_CREATED_BY,
+        }),
+      );
+    }
 
     try {
       revalidatePath(`/pacientes/${id}`);
@@ -250,7 +299,11 @@ export async function POST(
       {
         sucesso: true,
         success: true,
-        mensagem: "Medidas corporais registradas com sucesso!",
+        atualizadoHoje,
+        dataReferencia: diaRef,
+        mensagem: atualizadoHoje
+          ? "Medidas corporais de hoje atualizadas com sucesso!"
+          : "Medidas corporais registradas com sucesso!",
         measurement: {
           id: created.id,
           measuredAt: toIsoUtc(created.measuredAt) ?? new Date(created.measuredAt).toISOString(),
@@ -266,7 +319,7 @@ export async function POST(
           createdBy: created.createdBy ?? null,
         },
       },
-      { status: 201 },
+      { status: atualizadoHoje ? 200 : 201 },
     );
   } catch (error: unknown) {
     console.error("[API_PACIENTES_MEDICOES_POST_ERROR]", error);

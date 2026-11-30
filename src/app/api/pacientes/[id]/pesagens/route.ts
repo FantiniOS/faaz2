@@ -2,7 +2,7 @@ export const dynamic = "force-dynamic";
 
 import { NextRequest, NextResponse } from "next/server";
 import { revalidatePath } from "next/cache";
-import { IsNull, Not } from "typeorm";
+import { Between, IsNull, Not } from "typeorm";
 import { getRepository } from "@/lib/db/data-source";
 import {
   BiometricMeasurementEntity,
@@ -11,7 +11,7 @@ import {
   ProntuarioPacienteEntity,
 } from "@/lib/db/entities";
 import { invalidarCacheMetricaPeso } from "@/lib/metrica-peso-eliminado";
-import { toIsoUtc } from "@/lib/date-br";
+import { getDataDiaBR, getInicioFimDiaBR, toIsoUtc } from "@/lib/date-br";
 
 interface RouteParams {
   params: Promise<{ id: string }>;
@@ -56,8 +56,14 @@ export async function GET(_req: NextRequest, { params }: RouteParams) {
       }),
     ]);
 
+    const hojeBR = getDataDiaBR();
+    const ultimaPesagemHoje =
+      evolucoes.find((e) => getDataDiaBR(e.dataAtendimento) === hojeBR) ?? null;
+
     return NextResponse.json({
       success: true,
+      dataReferencia: hojeBR,
+      pesouHoje: Boolean(ultimaPesagemHoje),
       pesoAtual:
         prontuario?.pesoAtualKg != null
           ? Number(prontuario.pesoAtualKg)
@@ -158,32 +164,78 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
           }),
         );
 
-    const novaEvolucao = await evolucaoRepo.save(
-      evolucaoRepo.create({
+    const agora = new Date();
+    const {
+      dataDia: hojeBR,
+      inicioUtc,
+      fimUtc,
+    } = getInicioFimDiaBR(agora);
+
+    // Upsert diário (America/Sao_Paulo): edita pesagem de auto-monitoramento do mesmo dia
+    // sem sobrescrever evoluções clínicas presenciais do médico e sem duplicar registros.
+    const evolucaoHojeApp = await evolucaoRepo.findOne({
+      where: {
         pacienteId: id,
-        dataAtendimento: new Date(),
-        pesoAtual: pesoSanitizado,
-        alturaCm: alturaCm,
-        imc: novoImc,
-        queixaPrincipal: "AUTO-MONITORAMENTO DE PESO (APP MOBILE)",
-        condutaEvolucao: `PESAGEM REGISTRADA DIRETAMENTE PELO PACIENTE VIA APP MOBILE: ${pesoSanitizado.toFixed(1)} KG. JORNADA DE METAS ATUALIZADA EM TEMPO REAL.`,
         medicoResponsavel: "AUTO-MONITORAMENTO (APP)",
-      }),
-    );
+        dataAtendimento: Between(inicioUtc, fimUtc),
+      },
+      order: { dataAtendimento: "DESC" },
+    });
+
+    let novaEvolucao;
+    let atualizadoHoje = false;
+
+    if (evolucaoHojeApp) {
+      evolucaoHojeApp.dataAtendimento = agora;
+      evolucaoHojeApp.pesoAtual = pesoSanitizado;
+      evolucaoHojeApp.alturaCm = alturaCm;
+      evolucaoHojeApp.imc = novoImc;
+      evolucaoHojeApp.condutaEvolucao = `PESAGEM ATUALIZADA PELO PACIENTE VIA APP MOBILE: ${pesoSanitizado.toFixed(1)} KG. JORNADA DE METAS ATUALIZADA EM TEMPO REAL.`;
+      novaEvolucao = await evolucaoRepo.save(evolucaoHojeApp);
+      atualizadoHoje = true;
+    } else {
+      novaEvolucao = await evolucaoRepo.save(
+        evolucaoRepo.create({
+          pacienteId: id,
+          dataAtendimento: agora,
+          pesoAtual: pesoSanitizado,
+          alturaCm: alturaCm,
+          imc: novoImc,
+          queixaPrincipal: "AUTO-MONITORAMENTO DE PESO (APP MOBILE)",
+          condutaEvolucao: `PESAGEM REGISTRADA DIRETAMENTE PELO PACIENTE VIA APP MOBILE: ${pesoSanitizado.toFixed(1)} KG. JORNADA DE METAS ATUALIZADA EM TEMPO REAL.`,
+          medicoResponsavel: "AUTO-MONITORAMENTO (APP)",
+        }),
+      );
+    }
 
     if (paciente.organizationId) {
       try {
-        await bioRepo.save(
-          bioRepo.create({
-            organizationId: paciente.organizationId,
+        const bioHojeApp = await bioRepo.findOne({
+          where: {
             patientId: id,
-            measuredAt: new Date(),
-            weightKg: pesoSanitizado,
-            bmi: novoImc,
             sourceType: "PATIENT_APP_SELF_REPORT",
-            isValidatedByStaff: false,
-          }),
-        );
+            measuredAt: Between(inicioUtc, fimUtc),
+          },
+          order: { measuredAt: "DESC" },
+        });
+        if (bioHojeApp) {
+          bioHojeApp.measuredAt = agora;
+          bioHojeApp.weightKg = pesoSanitizado;
+          bioHojeApp.bmi = novoImc;
+          await bioRepo.save(bioHojeApp);
+        } else {
+          await bioRepo.save(
+            bioRepo.create({
+              organizationId: paciente.organizationId,
+              patientId: id,
+              measuredAt: agora,
+              weightKg: pesoSanitizado,
+              bmi: novoImc,
+              sourceType: "PATIENT_APP_SELF_REPORT",
+              isValidatedByStaff: false,
+            }),
+          );
+        }
       } catch (bioErr) {
         console.warn(
           "Aviso: Falha não-crítica ao registrar BiometricMeasurement:",
@@ -203,7 +255,11 @@ export async function POST(req: NextRequest, { params }: RouteParams) {
 
     return NextResponse.json({
       success: true,
-      mensagem: "PESO ATUALIZADO COM SUCESSO!",
+      atualizadoHoje,
+      dataReferencia: hojeBR,
+      mensagem: atualizadoHoje
+        ? "PESO DE HOJE ATUALIZADO COM SUCESSO!"
+        : "PESO ATUALIZADO COM SUCESSO!",
       pesoAtual: pesoSanitizado,
       imc: novoImc,
       prontuarioId: prontuarioAtualizado.id,

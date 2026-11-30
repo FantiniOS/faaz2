@@ -36,6 +36,7 @@ import {
   X,
   Pencil,
   Mail,
+  HelpCircle,
 } from "lucide-react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import * as ImagePicker from "expo-image-picker";
@@ -48,6 +49,7 @@ import {
 import { StandardHeader } from "../components/StandardHeader";
 import { BottomTabBar, MainTabKey } from "../components/BottomTabBar";
 import { TermosPrivacidadeModal } from "../components/TermosPrivacidadeModal";
+import { FAQ_PACIENTE_FAAZ } from "../constants/faqPaciente";
 import {
   api,
   resolveAssetUrl,
@@ -217,6 +219,9 @@ export function ProfileScreen({
   const [erroContato, setErroContato] = useState<string | null>(null);
   const [contatoToast, setContatoToast] = useState<string | null>(null);
   const [isTermosModalOpen, setIsTermosModalOpen] = useState<boolean>(false);
+  const [faqAbertoId, setFaqAbertoId] = useState<string | null>(
+    FAQ_PACIENTE_FAAZ[0]?.id ?? null
+  );
   const inFlightRef = useRef<boolean>(false);
 
   const nomeExibicao = formatNomeTitleCase(
@@ -1164,7 +1169,90 @@ export function ProfileScreen({
         </View>
 
         {/* ============================================================ */}
-        {/* 3. DADOS DO PACIENTE & CONTA                                 */}
+        {/* 3. DÚVIDAS FREQUENTES DO PACIENTE (FAQ LOCAL, SEM IA)        */}
+        {/* ============================================================ */}
+        <View style={styles.card}>
+          <View style={styles.cardHeaderRow}>
+            <View style={styles.cardTitleGroup}>
+              <View style={[styles.iconBox, { backgroundColor: "#eef2ff" }]}>
+                <HelpCircle size={16} color="#4338ca" />
+              </View>
+              <View style={[styles.cardTitleTextCol, { paddingRight: 8 }]}>
+                <Text style={styles.cardTitle}>Dúvidas Frequentes (FAQ)</Text>
+                <Text style={styles.cardSubtitle}>
+                  Guia rápido sobre acesso, sigilo e uso do app
+                </Text>
+              </View>
+            </View>
+          </View>
+
+          <View style={styles.faqList}>
+            {FAQ_PACIENTE_FAAZ.map((item, idx) => {
+              const aberto = faqAbertoId === item.id;
+              const isLast = idx === FAQ_PACIENTE_FAAZ.length - 1;
+              return (
+                <View
+                  key={item.id}
+                  style={[
+                    styles.faqItem,
+                    aberto && styles.faqItemOpen,
+                    isLast && !aberto && { borderBottomWidth: 0 },
+                  ]}
+                >
+                  <TouchableOpacity
+                    activeOpacity={0.78}
+                    onPress={() =>
+                      setFaqAbertoId((prev) => (prev === item.id ? null : item.id))
+                    }
+                    style={styles.faqQuestionRow}
+                  >
+                    <View style={styles.faqQuestionLeft}>
+                      <View
+                        style={[
+                          styles.faqCategoryPill,
+                          { backgroundColor: item.corBg },
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.faqCategoryText,
+                            { color: item.corTexto },
+                          ]}
+                        >
+                          {item.categoria}
+                        </Text>
+                      </View>
+                      <Text style={styles.faqQuestionText}>{item.pergunta}</Text>
+                    </View>
+                    {aberto ? (
+                      <ChevronUp size={16} color="#0f766e" />
+                    ) : (
+                      <ChevronDown size={16} color="#64748b" />
+                    )}
+                  </TouchableOpacity>
+
+                  {aberto ? (
+                    <Text style={styles.faqAnswerText}>{item.resposta}</Text>
+                  ) : null}
+                </View>
+              );
+            })}
+          </View>
+
+          <TouchableOpacity
+            activeOpacity={0.82}
+            onPress={handleOpenWhatsApp}
+            style={styles.faqWhatsappBtn}
+          >
+            <MessageCircle size={15} color="#0f766e" />
+            <Text style={styles.faqWhatsappBtnText}>
+              Precisa de ajuda? Falar com a recepção no WhatsApp
+            </Text>
+          </TouchableOpacity>
+        </View>
+
+        {/* ============================================================ */}
+        {/* 4. DADOS DO PACIENTE & CONTA                                 */}
         {/* ============================================================ */}
         <View style={styles.card}>
           <View style={styles.cardHeaderRow}>
@@ -2019,6 +2107,74 @@ const styles = StyleSheet.create({
     fontSize: 13.5,
     fontWeight: "700",
     color: "#be123c",
+  },
+  faqList: {
+    gap: 8,
+  },
+  faqItem: {
+    backgroundColor: "#f8fafc",
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: "#e2e8f0",
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+  },
+  faqItemOpen: {
+    backgroundColor: "#ffffff",
+    borderColor: "#99f6e4",
+  },
+  faqQuestionRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 10,
+  },
+  faqQuestionLeft: {
+    flex: 1,
+    gap: 5,
+  },
+  faqCategoryPill: {
+    alignSelf: "flex-start",
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 999,
+  },
+  faqCategoryText: {
+    fontSize: 10,
+    fontWeight: "700",
+    letterSpacing: 0.2,
+  },
+  faqQuestionText: {
+    fontSize: 13,
+    fontWeight: "700",
+    color: "#0f172a",
+    lineHeight: 18,
+  },
+  faqAnswerText: {
+    fontSize: 12.5,
+    color: "#334155",
+    lineHeight: 19,
+    marginTop: 9,
+    paddingTop: 9,
+    borderTopWidth: 1,
+    borderTopColor: "#f1f5f9",
+  },
+  faqWhatsappBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 7,
+    backgroundColor: "#f0fdfa",
+    borderWidth: 1,
+    borderColor: "#99f6e4",
+    borderRadius: 12,
+    paddingVertical: 11,
+    paddingHorizontal: 12,
+  },
+  faqWhatsappBtnText: {
+    fontSize: 12.5,
+    fontWeight: "700",
+    color: "#0f766e",
   },
   pacoteTrackBlock: {
     backgroundColor: "#f8fafc",

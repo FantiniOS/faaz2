@@ -195,9 +195,29 @@ export async function POST(req: NextRequest) {
     const momentoFinal = normalizarMomentoClinico(momentoClinico);
     const obsFinal = observacao?.trim().slice(0, 200) || null;
 
+    let atualizadoHoje = false;
     const saved = await withRepositoryRetry(
       RegistroInsulinaEntity,
       async (repo) => {
+        if (tipo === "BASAL") {
+          const existenteBasal = await repo.findOne({
+            where: {
+              pacienteId: patient.id,
+              dataDia,
+              tipo: "BASAL",
+            },
+            order: { aplicadoEm: "DESC" },
+          });
+          if (existenteBasal) {
+            existenteBasal.aplicadoEm = safeDate;
+            existenteBasal.nomeInsulina = nomeFinal;
+            existenteBasal.unidades = Math.round(unidades * 100) / 100;
+            existenteBasal.momentoClinico = momentoFinal;
+            existenteBasal.observacao = obsFinal;
+            atualizadoHoje = true;
+            return repo.save(existenteBasal);
+          }
+        }
         const entity = repo.create({
           pacienteId: patient.id,
           registroGlicemiaId: registroGlicemiaId?.trim() || null,
@@ -217,10 +237,13 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(
       {
         success: true,
-        message: "Aplicação de insulina registrada com sucesso!",
+        atualizadoHoje,
+        message: atualizadoHoje
+          ? "Aplicação de insulina basal de hoje atualizada com sucesso!"
+          : "Aplicação de insulina registrada com sucesso!",
         data: formatRegistroInsulina(saved),
       },
-      { status: 201 },
+      { status: atualizadoHoje ? 200 : 201 },
     );
   } catch (error: unknown) {
     console.error("[API_CHECKINS_INSULINA_POST_ERROR]", error);

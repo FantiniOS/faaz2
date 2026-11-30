@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from "react";
+import React, { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import {
   View,
   Text,
@@ -23,6 +23,7 @@ import {
   HeartPulse,
   Activity,
   Ruler,
+  Moon,
   Utensils,
   Pill,
   CheckCircle2,
@@ -51,6 +52,7 @@ import {
   ProtocoloGlicemicoItem,
   GlicemiaHistoricoItem,
   IntestinoCheckinItem,
+  SonoCheckinItem,
   resolveAssetUrl,
   SlotMapaGlicemico,
 } from "../services/api";
@@ -333,6 +335,21 @@ function sugerirMomentoPorHoraAtual(slotsAtivos: SlotMapaGlicemico[]): MomentoCl
   return candidato;
 }
 
+function formatQualidadeSonoLabel(qualidade?: string | null): string {
+  const upper = (qualidade || "").trim().toUpperCase();
+  if (upper === "EXCELENTE") return "Excelente";
+  if (upper === "BOM") return "Bom";
+  if (upper === "REGULAR") return "Regular";
+  if (upper === "RUIM") return "Ruim";
+  if (upper === "PÉSSIMO" || upper === "PESSIMO") return "Péssimo";
+  return "Registrado";
+}
+
+function formatHorasSonoCurto(horas: number): string {
+  const rounded = Math.round(horas * 10) / 10;
+  return `${rounded.toFixed(1).replace(".", ",")}h`;
+}
+
 export function HomeScreen({
   completedCheckins = [],
   refreshKey = 0,
@@ -372,6 +389,7 @@ export function HomeScreen({
   const [metaAguaMl, setMetaAguaMl] = useState<number>(
     paciente?.metaDiariaMl || 2500
   );
+  const [salvandoAgua, setSalvandoAgua] = useState<boolean>(false);
 
   // Treino
   const [treinoFeito, setTreinoFeito] = useState<boolean>(false);
@@ -380,7 +398,7 @@ export function HomeScreen({
     null
   );
 
-  // Check-ins 2x2: Peso, Glicemia, Intestino, Medidas
+  // Check-ins Clínicos: Peso, Glicemia, Intestino, Medidas, Sono
   const [pesoAtual, setPesoAtual] = useState<number | null>(null);
   const [pesoDelta, setPesoDelta] = useState<number | null>(null);
   const [pesouHoje, setPesouHoje] = useState<boolean>(false);
@@ -388,10 +406,20 @@ export function HomeScreen({
 
   const [ultimaGlicemiaHoje, setUltimaGlicemiaHoje] =
     useState<GlicemiaHistoricoItem | null>(null);
+  const [totalGlicemiasHoje, setTotalGlicemiasHoje] = useState<number>(0);
   const [protocoloGlicemico, setProtocoloGlicemico] =
     useState<ProtocoloGlicemicoItem | null>(null);
   const [linhaMapaHoje, setLinhaMapaHoje] =
     useState<LinhaMapaGlicemicoItem | null>(null);
+
+  // Sono
+  const [sonoHoje, setSonoHoje] = useState<SonoCheckinItem | null>(null);
+  const [metaSonoHoras, setMetaSonoHoras] = useState<number>(0);
+
+  // Travas contra duplo clique
+  const treinoLockRef = useRef<boolean>(false);
+  const glicemiaLockRef = useRef<boolean>(false);
+  const basalLockRef = useRef<boolean>(false);
 
   // Gaveta de Registro em 3 Segundos (Glicemia + Insulina Rápida + Contexto)
   const [isGlicemiaDrawerOpen, setIsGlicemiaDrawerOpen] = useState(false);
@@ -454,6 +482,9 @@ export function HomeScreen({
       if (m.metas?.aguaMlAlvo > 0) {
         setMetaAguaMl(Number(m.metas.aguaMlAlvo));
       }
+      if (m.metas?.sonoHorasAlvo > 0) {
+        setMetaSonoHoras(Number(m.metas.sonoHorasAlvo));
+      }
       if (m.metas?.treatmentObjective || m.metas?.focoMetabolico) {
         setObjetivoClinico(
           m.metas.treatmentObjective || m.metas.focoMetabolico
@@ -471,6 +502,30 @@ export function HomeScreen({
         } else {
           setPesoDelta(null);
         }
+        if (typeof m.pesoEvolucao.pesouHoje === "boolean") {
+          setPesouHoje(m.pesoEvolucao.pesouHoje);
+        }
+      }
+      if (m.sonoHoje) {
+        setSonoHoje({
+          id: m.sonoHoje.id,
+          pacienteId,
+          horas: Number(m.sonoHoje.horas) || 0,
+          qualidade: m.sonoHoje.qualidade || "BOM",
+          observacao: m.sonoHoje.observacao ?? null,
+          data: m.sonoHoje.data,
+        });
+      } else if (m.ultimoSono && getDataBR(m.ultimoSono.data) === hojeBR) {
+        setSonoHoje({
+          id: m.ultimoSono.id,
+          pacienteId,
+          horas: Number(m.ultimoSono.horas) || 0,
+          qualidade: m.ultimoSono.qualidade || "BOM",
+          observacao: m.ultimoSono.observacao ?? null,
+          data: m.ultimoSono.data,
+        });
+      } else {
+        setSonoHoje(null);
       }
     }
 
@@ -501,50 +556,48 @@ export function HomeScreen({
       const prot = mapaGlicRes.value.protocolo || null;
       setProtocoloGlicemico(prot);
 
-      if (prot?.ativo) {
-        const hojeIso = mapaGlicRes.value.hojeDataDia || hojeBR;
-        const linhaHoje =
-          (mapaGlicRes.value.linhas || []).find((l) => l.dataDia === hojeIso) ||
-          null;
-        setLinhaMapaHoje(linhaHoje);
+      const hojeIso = mapaGlicRes.value.hojeDataDia || hojeBR;
+      const linhaHoje =
+        (mapaGlicRes.value.linhas || []).find((l) => l.dataDia === hojeIso) ||
+        null;
+      setLinhaMapaHoje(linhaHoje);
 
-        if (linhaHoje) {
-          const todasCelulasHoje: CelulaMapaGlicemicoItem[] = [
-            ...(Object.values(linhaHoje.celulas).filter(
-              Boolean
-            ) as CelulaMapaGlicemicoItem[]),
-            ...(linhaHoje.avulsos || []),
-          ].sort(
-            (a, b) =>
-              new Date(b.dataRegistro).getTime() -
-              new Date(a.dataRegistro).getTime()
+      if (linhaHoje) {
+        const todasCelulasHoje: CelulaMapaGlicemicoItem[] = [
+          ...(Object.values(linhaHoje.celulas).filter(
+            Boolean
+          ) as CelulaMapaGlicemicoItem[]),
+          ...(linhaHoje.avulsos || []),
+        ].sort(
+          (a, b) =>
+            new Date(b.dataRegistro).getTime() -
+            new Date(a.dataRegistro).getTime()
+        );
+
+        setTotalGlicemiasHoje(todasCelulasHoje.length);
+
+        const maisRecente = todasCelulasHoje[0];
+        if (maisRecente) {
+          const classifRecente = classificarGlicemiaClinica(
+            maisRecente.valor,
+            maisRecente.momentoClinico,
+            prot
           );
-
-          const maisRecente = todasCelulasHoje[0];
-          if (maisRecente) {
-            const classifRecente = classificarGlicemiaClinica(
-              maisRecente.valor,
-              maisRecente.momentoClinico,
-              prot
-            );
-            setUltimaGlicemiaHoje({
-              id: maisRecente.id,
-              valor: maisRecente.valor,
-              momento: classifRecente.momentoNormalizado,
-              momentoClinico: classifRecente.momentoNormalizado,
-              momentoLegivel: getLabelMomentoGlicemia(maisRecente.momentoClinico),
-              dataRegistro: maisRecente.dataRegistro,
-              isCritico: classifRecente.isForaDoAlvo,
-              tipoAlerta: classifRecente.tipoAlerta,
-            });
-          } else {
-            setUltimaGlicemiaHoje(null);
-          }
+          setUltimaGlicemiaHoje({
+            id: maisRecente.id,
+            valor: maisRecente.valor,
+            momento: classifRecente.momentoNormalizado,
+            momentoClinico: classifRecente.momentoNormalizado,
+            momentoLegivel: getLabelMomentoGlicemia(maisRecente.momentoClinico),
+            dataRegistro: maisRecente.dataRegistro,
+            isCritico: classifRecente.isForaDoAlvo,
+            tipoAlerta: classifRecente.tipoAlerta,
+          });
         } else {
           setUltimaGlicemiaHoje(null);
         }
       } else {
-        setLinhaMapaHoje(null);
+        setTotalGlicemiasHoje(0);
         setUltimaGlicemiaHoje(null);
       }
     }
@@ -559,7 +612,9 @@ export function HomeScreen({
         ? medidasRes.value.measurements
         : [];
       setListaMedidas(list);
-      if (list.length > 0) {
+      if (typeof medidasRes.value.mediuHoje === "boolean") {
+        setMediuHoje(medidasRes.value.mediuHoje);
+      } else if (list.length > 0) {
         const maisRecente = [...list].sort(
           (a, b) =>
             new Date(b.measuredAt).getTime() - new Date(a.measuredAt).getTime()
@@ -598,7 +653,8 @@ export function HomeScreen({
   }, [carregarCockpit]);
 
   async function handleAddAgua(ml: number) {
-    if (!pacienteId) return;
+    if (!pacienteId || salvandoAgua) return;
+    setSalvandoAgua(true);
     setAguaAtualMl((prev) => prev + ml);
     try {
       const json = await api.checkins.registrarHidratacao({
@@ -611,11 +667,14 @@ export function HomeScreen({
       }
     } catch {
       // Mantém atualização otimista
+    } finally {
+      setSalvandoAgua(false);
     }
   }
 
   async function handleToggleTreino() {
-    if (!pacienteId || salvandoTreino) return;
+    if (!pacienteId || salvandoTreino || treinoLockRef.current) return;
+    treinoLockRef.current = true;
     const proximoEstado = !treinoFeito;
     setTreinoFeito(proximoEstado);
     setSalvandoTreino(true);
@@ -632,6 +691,7 @@ export function HomeScreen({
     } catch {
       setTreinoFeito(!proximoEstado);
     } finally {
+      treinoLockRef.current = false;
       setSalvandoTreino(false);
     }
   }
@@ -643,7 +703,7 @@ export function HomeScreen({
         momentoPreSelecionado || sugerirMomentoPorHoraAtual(slots);
       setMomentoDrawer(momentoInicial);
 
-      // Se já houver medição naquele slot hoje, pré-preenche para rápida atualização
+      // Se já houver medição naquele slot hoje, pré-preenche para rápida atualização sem duplicar
       const existente =
         momentoInicial !== "AVULSO"
           ? linhaMapaHoje?.celulas?.[momentoInicial]
@@ -665,7 +725,7 @@ export function HomeScreen({
   }, []);
 
   const handleSalvarGlicemiaDrawer = useCallback(async () => {
-    if (!pacienteId || salvandoGlicemiaDrawer) return;
+    if (!pacienteId || salvandoGlicemiaDrawer || glicemiaLockRef.current) return;
     const valorNum = parseInt(valorGlicemiaInput.replace(/\D/g, ""), 10);
     if (Number.isNaN(valorNum) || valorNum < 20 || valorNum > 600) {
       Alert.alert(
@@ -681,6 +741,7 @@ export function HomeScreen({
       !Number.isNaN(rapidaNum) &&
       rapidaNum > 0;
 
+    glicemiaLockRef.current = true;
     setSalvandoGlicemiaDrawer(true);
     try {
       await api.checkins.registrarGlicemia({
@@ -705,6 +766,7 @@ export function HomeScreen({
         err?.message || "Verifique sua conexão e tente novamente."
       );
     } finally {
+      glicemiaLockRef.current = false;
       setSalvandoGlicemiaDrawer(false);
     }
   }, [
@@ -719,17 +781,18 @@ export function HomeScreen({
   ]);
 
   const abrirModalBasal = useCallback(() => {
-    const doseRef = protocoloGlicemico?.insulinaBasalDoseRef;
+    const doseHoje = linhaMapaHoje?.basalDoses?.[0]?.unidades;
+    const doseRef = doseHoje ?? protocoloGlicemico?.insulinaBasalDoseRef;
     setBasalUnidadesInput(
       doseRef !== null && doseRef !== undefined && doseRef > 0
         ? String(doseRef)
         : ""
     );
     setIsBasalModalOpen(true);
-  }, [protocoloGlicemico?.insulinaBasalDoseRef]);
+  }, [linhaMapaHoje?.basalDoses, protocoloGlicemico?.insulinaBasalDoseRef]);
 
   const handleSalvarBasal = useCallback(async () => {
-    if (!pacienteId || salvandoBasal) return;
+    if (!pacienteId || salvandoBasal || basalLockRef.current) return;
     const unidadesNum = parseFloat(basalUnidadesInput.replace(",", "."));
     if (Number.isNaN(unidadesNum) || unidadesNum <= 0 || unidadesNum > 300) {
       Alert.alert(
@@ -739,6 +802,7 @@ export function HomeScreen({
       return;
     }
 
+    basalLockRef.current = true;
     setSalvandoBasal(true);
     try {
       await api.checkins.registrarInsulina({
@@ -755,6 +819,7 @@ export function HomeScreen({
         err?.message || "Tente novamente em instantes."
       );
     } finally {
+      basalLockRef.current = false;
       setSalvandoBasal(false);
     }
   }, [
@@ -764,6 +829,10 @@ export function HomeScreen({
     protocoloGlicemico?.insulinaBasalNome,
     carregarCockpit,
   ]);
+
+  const temProtocoloGlicemicoAtivo = Boolean(protocoloGlicemico?.ativo);
+  const temGlicemiaHoje =
+    totalGlicemiasHoje > 0 || Boolean(ultimaGlicemiaHoje);
 
   const objetivoConfig = useMemo(
     () => getConfigObjetivoClinico(objetivoClinico),
@@ -781,6 +850,7 @@ export function HomeScreen({
       : 0;
 
   // Cálculo de Consistência Hoje (4 pilares: Água, Treino, Check-ins clínicos, Refeições)
+  // Sem contar glicemia em dobro quando houver protocolo ativo!
   const consistencia = useMemo(() => {
     const aguaOk = metaAguaMl > 0 ? aguaAtualMl >= metaAguaMl * 0.5 : aguaAtualMl > 0;
     const aguaScore =
@@ -793,12 +863,23 @@ export function HomeScreen({
     const treinoScore = treinoFeito ? 25 : 0;
 
     const temCheckinClinicoHoje =
-      Boolean(ultimaGlicemiaHoje) ||
+      temGlicemiaHoje ||
       Boolean(ultimoBristolHoje) ||
       pesouHoje ||
       mediuHoje ||
+      Boolean(sonoHoje) ||
       completedCheckins.length > 0;
     const checkinScore = temCheckinClinicoHoje ? 25 : 0;
+
+    // Contagem de check-ins na grade clínica (sem contar glicemia duas vezes)
+    const totalCardsGrade = temProtocoloGlicemicoAtivo ? 4 : 5;
+    const feitosGrade = [
+      pesouHoje,
+      !temProtocoloGlicemicoAtivo && temGlicemiaHoje,
+      Boolean(ultimoBristolHoje),
+      mediuHoje,
+      Boolean(sonoHoje),
+    ].filter(Boolean).length;
 
     // Pilar Refeições: SEGUI e FIZ_TROCA contam 100%; refeições opcionais não penalizam o denominador
     const refeicaoScore = Math.min(
@@ -818,15 +899,17 @@ export function HomeScreen({
       refeicaoOk,
     ].filter(Boolean).length;
 
-    return { totalPercent, pilaresAtivos };
+    return { totalPercent, pilaresAtivos, feitosGrade, totalCardsGrade };
   }, [
     aguaAtualMl,
     metaAguaMl,
     treinoFeito,
-    ultimaGlicemiaHoje,
+    temGlicemiaHoje,
+    temProtocoloGlicemicoAtivo,
     ultimoBristolHoje,
     pesouHoje,
     mediuHoje,
+    sonoHoje,
     completedCheckins.length,
     progressoRefeicoes,
   ]);
@@ -1015,16 +1098,22 @@ export function HomeScreen({
             <View style={styles.waterButtonsRow}>
               <TouchableOpacity
                 activeOpacity={0.75}
+                disabled={salvandoAgua}
                 onPress={() => handleAddAgua(250)}
-                style={styles.waterBtn}
+                style={[styles.waterBtn, salvandoAgua && { opacity: 0.65 }]}
               >
                 <Plus size={13} color="#0284c7" />
                 <Text style={styles.waterBtnText}>250 ml</Text>
               </TouchableOpacity>
               <TouchableOpacity
                 activeOpacity={0.75}
+                disabled={salvandoAgua}
                 onPress={() => handleAddAgua(500)}
-                style={[styles.waterBtn, styles.waterBtnPrimary]}
+                style={[
+                  styles.waterBtn,
+                  styles.waterBtnPrimary,
+                  salvandoAgua && { opacity: 0.65 },
+                ]}
               >
                 <Plus size={13} color="#ffffff" />
                 <Text style={styles.waterBtnPrimaryText}>500 ml</Text>
@@ -1091,10 +1180,8 @@ export function HomeScreen({
           </View>
         </View>
 
-        {/* TRILHA DO MAPA GLICÊMICO DE HOJE (QUANDO PROTOCOLO ATIVO COM SLOTS PRESCRITOS) */}
-        {protocoloGlicemico?.ativo &&
-        protocoloGlicemico.modo !== "LIVRE" &&
-        protocoloGlicemico.slotsAtivos.length > 0 ? (
+        {/* TRILHA DO MAPA GLICÊMICO DE HOJE (EXCLUSIVA QUANDO PROTOCOLO GLICÊMICO ATIVO) */}
+        {temProtocoloGlicemicoAtivo && protocoloGlicemico ? (
           <View style={styles.glycemicTrailCard}>
             <View style={styles.trailHeaderRow}>
               <View style={styles.trailTitleGroup}>
@@ -1102,14 +1189,29 @@ export function HomeScreen({
                   <HeartPulse size={15} color="#e11d48" />
                 </View>
                 <View style={{ flex: 1, minWidth: 0, paddingRight: 8 }}>
-                  <Text style={styles.trailTitle}>Mapa Glicêmico de Hoje</Text>
+                  <View style={styles.trailTitleLine}>
+                    <Text style={styles.trailTitle}>Mapa Glicêmico de Hoje</Text>
+                    {temGlicemiaHoje ? (
+                      <View style={styles.doneTodayPill}>
+                        <Text style={styles.doneTodayPillText}>✓ Feito hoje</Text>
+                      </View>
+                    ) : null}
+                  </View>
                   <Text style={styles.trailSubtitle}>
-                    {
-                      protocoloGlicemico.slotsAtivos.filter((s) =>
-                        Boolean(linhaMapaHoje?.celulas?.[s])
-                      ).length
-                    }{" "}
-                    de {protocoloGlicemico.slotsAtivos.length} horários medidos
+                    {protocoloGlicemico.modo !== "LIVRE" &&
+                    protocoloGlicemico.slotsAtivos.length > 0
+                      ? `${
+                          protocoloGlicemico.slotsAtivos.filter((s) =>
+                            Boolean(linhaMapaHoje?.celulas?.[s])
+                          ).length
+                        } de ${protocoloGlicemico.slotsAtivos.length} horários medidos`
+                      : totalGlicemiasHoje > 0
+                        ? `${totalGlicemiasHoje} ${
+                            totalGlicemiasHoje === 1
+                              ? "medição registrada"
+                              : "medições registradas"
+                          } hoje`
+                        : "Toque em + Avulsa para registrar hoje"}
                   </Text>
                 </View>
               </View>
@@ -1124,23 +1226,106 @@ export function HomeScreen({
               </TouchableOpacity>
             </View>
 
-            {/* Pílulas dos momentos escolhidos pela médica */}
-            <View style={styles.trailPillsWrap}>
-              {protocoloGlicemico.slotsAtivos.map((slot) => {
-                const cel = linhaMapaHoje?.celulas?.[slot];
-                const label = SLOT_LABELS[slot] || slot;
+            {/* Pílulas dos momentos escolhidos pela médica (ou medições do dia no modo livre) */}
+            {protocoloGlicemico.modo !== "LIVRE" &&
+            protocoloGlicemico.slotsAtivos.length > 0 ? (
+              <View style={styles.trailPillsWrap}>
+                {protocoloGlicemico.slotsAtivos.map((slot) => {
+                  const cel = linhaMapaHoje?.celulas?.[slot];
+                  const label = SLOT_LABELS[slot] || slot;
 
-                if (cel) {
+                  if (cel) {
+                    const classif = classificarGlicemiaClinica(
+                      cel.valor,
+                      cel.momentoClinico || slot,
+                      protocoloGlicemico
+                    );
+                    return (
+                      <TouchableOpacity
+                        key={slot}
+                        activeOpacity={0.8}
+                        onPress={() => abrirGavetaGlicemia(slot)}
+                        style={[
+                          styles.trailSlotPillDone,
+                          {
+                            backgroundColor: classif.pillBg,
+                            borderColor: classif.pillBorder,
+                          },
+                        ]}
+                      >
+                        {classif.isNoAlvo ? (
+                          <CheckCircle2 size={13} color={classif.pillText} />
+                        ) : (
+                          <AlertTriangle size={13} color={classif.pillText} />
+                        )}
+                        <Text
+                          style={[
+                            styles.trailSlotDoneText,
+                            { color: classif.pillText },
+                          ]}
+                        >
+                          {label} · {cel.valor}
+                        </Text>
+                        {cel.insulinaUI && cel.insulinaUI > 0 ? (
+                          <View
+                            style={[
+                              styles.trailRapidBadge,
+                              classif.status === "HIPER" && {
+                                backgroundColor: "rgba(255,255,255,0.22)",
+                              },
+                            ]}
+                          >
+                            <Text
+                              style={[
+                                styles.trailRapidBadgeText,
+                                classif.status === "HIPER" && {
+                                  color: "#ffffff",
+                                },
+                              ]}
+                            >
+                              {formatUILabel(cel.insulinaUI)}
+                            </Text>
+                          </View>
+                        ) : null}
+                      </TouchableOpacity>
+                    );
+                  }
+
+                  return (
+                    <TouchableOpacity
+                      key={slot}
+                      activeOpacity={0.78}
+                      onPress={() => abrirGavetaGlicemia(slot)}
+                      style={styles.trailSlotPillPending}
+                    >
+                      <View style={styles.dashedCircleDot} />
+                      <Text style={styles.trailSlotPendingText}>
+                        {label} · Medir
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+            ) : linhaMapaHoje &&
+              (Object.values(linhaMapaHoje.celulas).filter(Boolean).length > 0 ||
+                (linhaMapaHoje.avulsos || []).length > 0) ? (
+              <View style={styles.trailPillsWrap}>
+                {[
+                  ...(Object.values(linhaMapaHoje.celulas).filter(
+                    Boolean
+                  ) as CelulaMapaGlicemicoItem[]),
+                  ...(linhaMapaHoje.avulsos || []),
+                ].map((cel) => {
                   const classif = classificarGlicemiaClinica(
                     cel.valor,
-                    cel.momentoClinico || slot,
+                    cel.momentoClinico,
                     protocoloGlicemico
                   );
                   return (
                     <TouchableOpacity
-                      key={slot}
+                      key={cel.id}
                       activeOpacity={0.8}
-                      onPress={() => abrirGavetaGlicemia(slot)}
+                      onPress={() => abrirGavetaGlicemia(cel.momentoClinico)}
                       style={[
                         styles.trailSlotPillDone,
                         {
@@ -1160,48 +1345,13 @@ export function HomeScreen({
                           { color: classif.pillText },
                         ]}
                       >
-                        {label} · {cel.valor}
+                        {SLOT_LABELS[cel.momentoClinico] || "Medição"} · {cel.valor}
                       </Text>
-                      {cel.insulinaUI && cel.insulinaUI > 0 ? (
-                        <View
-                          style={[
-                            styles.trailRapidBadge,
-                            classif.status === "HIPER" && {
-                              backgroundColor: "rgba(255,255,255,0.22)",
-                            },
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              styles.trailRapidBadgeText,
-                              classif.status === "HIPER" && {
-                                color: "#ffffff",
-                              },
-                            ]}
-                          >
-                            {formatUILabel(cel.insulinaUI)}
-                          </Text>
-                        </View>
-                      ) : null}
                     </TouchableOpacity>
                   );
-                }
-
-                return (
-                  <TouchableOpacity
-                    key={slot}
-                    activeOpacity={0.78}
-                    onPress={() => abrirGavetaGlicemia(slot)}
-                    style={styles.trailSlotPillPending}
-                  >
-                    <View style={styles.dashedCircleDot} />
-                    <Text style={styles.trailSlotPendingText}>
-                      {label} · Medir
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })}
-            </View>
+                })}
+              </View>
+            ) : null}
 
             {/* Pílula de Insulina Basal (SOMENTE se usaInsulina === true) */}
             {protocoloGlicemico.usaInsulina ? (
@@ -1242,7 +1392,11 @@ export function HomeScreen({
         {/* CARD 2: GRADE DE CHECK-INS CLÍNICOS */}
         <View style={styles.sectionHeaderRow}>
           <Text style={styles.sectionTitle}>Check-ins Clínicos</Text>
-          <Text style={styles.sectionHint}>Toque para registrar</Text>
+          <Text style={styles.sectionHint}>
+            {consistencia.feitosGrade > 0
+              ? `${consistencia.feitosGrade} de ${consistencia.totalCardsGrade} feitos hoje`
+              : "Toque para registrar"}
+          </Text>
         </View>
 
         <View style={styles.checkinGrid}>
@@ -1250,13 +1404,19 @@ export function HomeScreen({
           <TouchableOpacity
             activeOpacity={0.8}
             onPress={() => setIsPesoModalOpen(true)}
-            style={styles.checkinTile}
+            style={[styles.checkinTile, pesouHoje && styles.checkinTileDone]}
           >
             <View style={styles.tileTopRow}>
               <View style={[styles.tileIconBox, { backgroundColor: "#f0fdfa" }]}>
                 <Scale size={16} color="#0f766e" />
               </View>
-              {variacaoPesoInfo ? (
+              {pesouHoje ? (
+                <View style={styles.doneTodayPill}>
+                  <Text style={styles.doneTodayPillText} numberOfLines={1}>
+                    ✓ Feito hoje
+                  </Text>
+                </View>
+              ) : variacaoPesoInfo ? (
                 <View
                   style={[
                     styles.miniBadge,
@@ -1285,97 +1445,71 @@ export function HomeScreen({
                 : "Registrar"}
             </Text>
             <Text style={styles.tileSub} numberOfLines={1}>
-              {variacaoPesoInfo ? variacaoPesoInfo.rotulo : "Atualizar pesagem"}
+              {pesouHoje && variacaoPesoInfo
+                ? `${variacaoPesoInfo.sinalTexto} • Toque p/ editar`
+                : variacaoPesoInfo
+                  ? variacaoPesoInfo.rotulo
+                  : "Atualizar pesagem"}
             </Text>
           </TouchableOpacity>
 
-          {/* 2. GLICEMIA (EXIBIDO SOMENTE QUANDO protocoloGlicemico.ativo === true) */}
-          {protocoloGlicemico?.ativo
-            ? (() => {
-                const ultimaGlicemiaClassif = ultimaGlicemiaHoje
-                  ? classificarGlicemiaClinica(
-                      ultimaGlicemiaHoje.valor,
-                      ultimaGlicemiaHoje.momentoClinico ??
-                        ultimaGlicemiaHoje.momento,
-                      protocoloGlicemico
-                    )
-                  : null;
-
-                return (
-                  <TouchableOpacity
-                    activeOpacity={0.8}
-                    onPress={() => abrirGavetaGlicemia()}
-                    style={styles.checkinTile}
-                  >
-                    <View style={styles.tileTopRow}>
-                      <View
-                        style={[
-                          styles.tileIconBox,
-                          { backgroundColor: "#fff1f2" },
-                        ]}
-                      >
-                        <HeartPulse size={16} color="#e11d48" />
-                      </View>
-                      {ultimaGlicemiaClassif ? (
-                        <View
-                          style={[
-                            styles.miniBadge,
-                            {
-                              backgroundColor: ultimaGlicemiaClassif.badgeBg,
-                              borderColor: ultimaGlicemiaClassif.badgeBorder,
-                            },
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              styles.miniBadgeText,
-                              { color: ultimaGlicemiaClassif.badgeText },
-                            ]}
-                            numberOfLines={1}
-                          >
-                            {ultimaGlicemiaClassif.label}
-                          </Text>
-                        </View>
-                      ) : null}
-                    </View>
-                    <Text style={styles.tileLabel}>Glicemia</Text>
-                    <Text style={styles.tileValue} numberOfLines={1}>
-                      {ultimaGlicemiaHoje
-                        ? `${ultimaGlicemiaHoje.valor} mg/dL`
-                        : "Registrar"}
+          {/* 2. GLICEMIA (EXIBIDA SOMENTE QUANDO NÃO HOUVER PROTOCOLO GLICÊMICO ATIVO) */}
+          {!temProtocoloGlicemicoAtivo ? (
+            <TouchableOpacity
+              activeOpacity={0.8}
+              onPress={() => onNavigateToCheckin?.("glicemia")}
+              style={[
+                styles.checkinTile,
+                temGlicemiaHoje && styles.checkinTileDone,
+              ]}
+            >
+              <View style={styles.tileTopRow}>
+                <View
+                  style={[styles.tileIconBox, { backgroundColor: "#fff1f2" }]}
+                >
+                  <HeartPulse size={16} color="#e11d48" />
+                </View>
+                {temGlicemiaHoje ? (
+                  <View style={styles.doneTodayPill}>
+                    <Text style={styles.doneTodayPillText} numberOfLines={1}>
+                      ✓ Feito hoje
                     </Text>
-                    <Text style={styles.tileSub} numberOfLines={1}>
-                      {ultimaGlicemiaHoje
-                        ? `${ultimaGlicemiaHoje.momentoLegivel || getLabelMomentoGlicemia(ultimaGlicemiaHoje.momento)} • ${formatHoraLocal(ultimaGlicemiaHoje.dataRegistro)}`
-                        : "Registrar agora"}
-                    </Text>
-                  </TouchableOpacity>
-                );
-              })()
-            : null}
+                  </View>
+                ) : null}
+              </View>
+              <Text style={styles.tileLabel}>Glicemia</Text>
+              <Text style={styles.tileValue} numberOfLines={1}>
+                {ultimaGlicemiaHoje
+                  ? `${ultimaGlicemiaHoje.valor} mg/dL`
+                  : "Registrar"}
+              </Text>
+              <Text style={styles.tileSub} numberOfLines={1}>
+                {totalGlicemiasHoje > 0 && ultimaGlicemiaHoje
+                  ? `${totalGlicemiasHoje} ${
+                      totalGlicemiasHoje === 1 ? "medição" : "medições"
+                    } hoje • ${formatHoraLocal(ultimaGlicemiaHoje.dataRegistro)}`
+                  : "Medição capilar"}
+              </Text>
+            </TouchableOpacity>
+          ) : null}
 
           {/* 3. INTESTINO (BRISTOL) */}
           <TouchableOpacity
             activeOpacity={0.8}
             onPress={() => onNavigateToCheckin?.("bristol")}
-            style={styles.checkinTile}
+            style={[
+              styles.checkinTile,
+              Boolean(ultimoBristolHoje) && styles.checkinTileDone,
+            ]}
           >
             <View style={styles.tileTopRow}>
               <View style={[styles.tileIconBox, { backgroundColor: "#ecfdf5" }]}>
                 <Activity size={16} color="#059669" />
               </View>
               {bristolResumo ? (
-                <View
-                  style={[
-                    styles.miniBadge,
-                    { backgroundColor: bristolResumo.bg, borderColor: "transparent" },
-                  ]}
-                >
-                  <Text
-                    style={[styles.miniBadgeText, { color: bristolResumo.cor }]}
-                    numberOfLines={1}
-                  >
-                    Hoje
+                <View style={styles.doneTodayPill}>
+                  <Text style={styles.doneTodayPillText} numberOfLines={1}>
+                    ✓ Feito hoje
                   </Text>
                 </View>
               ) : null}
@@ -1389,16 +1523,57 @@ export function HomeScreen({
             </Text>
           </TouchableOpacity>
 
-          {/* 4. MEDIDAS (LAYOUT ADAPTATIVO: 3 COLUNAS EM LARGURA TOTAL OU COMPACTO EM 2x2) */}
+          {/* 4. SONO (INTEGRADO COM METAS E EVOLUÇÃO) — QUANDO SEM PROTOCOLO FICA AO LADO DE INTESTINO */}
+          {!temProtocoloGlicemicoAtivo ? (
+            <TouchableOpacity
+              activeOpacity={0.8}
+              onPress={() => onNavigateToCheckin?.("sono")}
+              style={[
+                styles.checkinTile,
+                Boolean(sonoHoje) && styles.checkinTileDone,
+              ]}
+            >
+              <View style={styles.tileTopRow}>
+                <View
+                  style={[styles.tileIconBox, { backgroundColor: "#eef2ff" }]}
+                >
+                  <Moon size={16} color="#6366f1" />
+                </View>
+                {sonoHoje ? (
+                  <View style={styles.doneTodayPill}>
+                    <Text style={styles.doneTodayPillText} numberOfLines={1}>
+                      ✓ Feito hoje
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
+              <Text style={styles.tileLabel}>Sono</Text>
+              <Text style={styles.tileValue} numberOfLines={1}>
+                {sonoHoje ? formatHorasSonoCurto(sonoHoje.horas) : "Registrar"}
+              </Text>
+              <Text style={styles.tileSub} numberOfLines={1}>
+                {sonoHoje
+                  ? `${formatQualidadeSonoLabel(sonoHoje.qualidade)}${
+                      metaSonoHoras > 0
+                        ? ` • Meta ${formatHorasSonoCurto(metaSonoHoras)}`
+                        : ""
+                    }`
+                  : "Horas e qualidade"}
+              </Text>
+            </TouchableOpacity>
+          ) : null}
+
+          {/* 5. MEDIDAS (GRADE 2x2 COM SONO QUANDO PROTOCOLO ATIVO; LARGURA TOTAL 3 COLUNAS QUANDO SEM PROTOCOLO) */}
           <TouchableOpacity
             activeOpacity={0.8}
             onPress={() => onNavigateToCheckin?.("medidas")}
             style={[
               styles.checkinTile,
-              !protocoloGlicemico?.ativo && { width: "100%" },
+              mediuHoje && styles.checkinTileDone,
+              !temProtocoloGlicemicoAtivo && { width: "100%" },
             ]}
           >
-            {!protocoloGlicemico?.ativo ? (
+            {!temProtocoloGlicemicoAtivo ? (
               <>
                 <View style={styles.medidasFullHeaderRow}>
                   <View style={styles.medidasFullHeaderLeft}>
@@ -1414,12 +1589,18 @@ export function HomeScreen({
                   </View>
 
                   <View style={styles.medidasFullHeaderRight}>
-                    {medidasConsolidadas.dataCurta ? (
+                    {!mediuHoje && medidasConsolidadas.dataCurta ? (
                       <Text style={styles.medidasDateText}>
                         {medidasConsolidadas.dataCurta}
                       </Text>
                     ) : null}
-                    {medidasConsolidadas.temDados ? (
+                    {mediuHoje ? (
+                      <View style={styles.doneTodayPill}>
+                        <Text style={styles.doneTodayPillText}>
+                          ✓ Feito hoje
+                        </Text>
+                      </View>
+                    ) : medidasConsolidadas.temDados ? (
                       <View
                         style={[
                           styles.miniBadge,
@@ -1478,7 +1659,13 @@ export function HomeScreen({
                   >
                     <Ruler size={16} color="#0284c7" />
                   </View>
-                  {medidasConsolidadas.temDados ? (
+                  {mediuHoje ? (
+                    <View style={styles.doneTodayPill}>
+                      <Text style={styles.doneTodayPillText} numberOfLines={1}>
+                        ✓ Feito hoje
+                      </Text>
+                    </View>
+                  ) : medidasConsolidadas.temDados ? (
                     <View
                       style={[
                         styles.miniBadge,
@@ -1506,44 +1693,47 @@ export function HomeScreen({
               </>
             )}
           </TouchableOpacity>
-        </View>
 
-        {/* PÍLULA DE INSULINA BASAL NO MODO LIVRE (QUANDO ATIVO + USA_INSULINA + SEM TRILHA) */}
-        {protocoloGlicemico?.ativo &&
-        protocoloGlicemico.usaInsulina &&
-        (protocoloGlicemico.modo === "LIVRE" ||
-          protocoloGlicemico.slotsAtivos.length === 0) ? (
-          linhaMapaHoje?.basalDoses && linhaMapaHoje.basalDoses.length > 0 ? (
+          {/* 6. SONO (QUANDO PROTOCOLO GLICÊMICO ATIVO — FECHA GRADE 2x2 COM MEDIDAS) */}
+          {temProtocoloGlicemicoAtivo ? (
             <TouchableOpacity
               activeOpacity={0.8}
-              onPress={abrirModalBasal}
-              style={styles.basalPillDone}
+              onPress={() => onNavigateToCheckin?.("sono")}
+              style={[
+                styles.checkinTile,
+                Boolean(sonoHoje) && styles.checkinTileDone,
+              ]}
             >
-              <CheckCircle2 size={14} color="#047857" />
-              <Text style={styles.basalPillDoneText} numberOfLines={1}>
-                ✓ Basal aplicada hoje:{" "}
-                {formatUILabel(linhaMapaHoje.basalDoses[0].unidades)} às{" "}
-                {linhaMapaHoje.basalDoses[0].hora}
+              <View style={styles.tileTopRow}>
+                <View
+                  style={[styles.tileIconBox, { backgroundColor: "#eef2ff" }]}
+                >
+                  <Moon size={16} color="#6366f1" />
+                </View>
+                {sonoHoje ? (
+                  <View style={styles.doneTodayPill}>
+                    <Text style={styles.doneTodayPillText} numberOfLines={1}>
+                      ✓ Feito hoje
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
+              <Text style={styles.tileLabel}>Sono</Text>
+              <Text style={styles.tileValue} numberOfLines={1}>
+                {sonoHoje ? formatHorasSonoCurto(sonoHoje.horas) : "Registrar"}
+              </Text>
+              <Text style={styles.tileSub} numberOfLines={1}>
+                {sonoHoje
+                  ? `${formatQualidadeSonoLabel(sonoHoje.qualidade)}${
+                      metaSonoHoras > 0
+                        ? ` • Meta ${formatHorasSonoCurto(metaSonoHoras)}`
+                        : ""
+                    }`
+                  : "Horas e qualidade"}
               </Text>
             </TouchableOpacity>
-          ) : (
-            <TouchableOpacity
-              activeOpacity={0.8}
-              onPress={abrirModalBasal}
-              style={styles.basalPillPending}
-            >
-              <Syringe size={14} color="#4338ca" />
-              <Text style={styles.basalPillPendingText} numberOfLines={1}>
-                Marcar Basal de hoje (
-                {protocoloGlicemico.insulinaBasalNome || "Insulina Basal"}
-                {protocoloGlicemico.insulinaBasalDoseRef
-                  ? ` · ${formatUILabel(protocoloGlicemico.insulinaBasalDoseRef)}`
-                  : ""}
-                )
-              </Text>
-            </TouchableOpacity>
-          )
-        ) : null}
+          ) : null}
+        </View>
 
         {/* CARD 3: ATALHO DA PRÓXIMA REFEIÇÃO */}
         <TouchableOpacity
@@ -1659,6 +1849,7 @@ export function HomeScreen({
         visible={isPesoModalOpen}
         pacienteId={pacienteId}
         pesoAtual={pesoAtual}
+        pesouHoje={pesouHoje}
         topInset={insets.top}
         bottomInset={insets.bottom}
         onClose={() => setIsPesoModalOpen(false)}
@@ -2326,6 +2517,31 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.03,
     shadowRadius: 4,
     elevation: 1,
+  },
+  checkinTileDone: {
+    borderColor: "#a7f3d0",
+    backgroundColor: "#fcfffd",
+  },
+  doneTodayPill: {
+    backgroundColor: "#ecfdf5",
+    borderWidth: 1,
+    borderColor: "#a7f3d0",
+    paddingHorizontal: 7,
+    paddingVertical: 2,
+    borderRadius: 999,
+    maxWidth: "66%",
+    flexShrink: 0,
+  },
+  doneTodayPillText: {
+    fontSize: 10,
+    fontWeight: "700",
+    color: "#047857",
+  },
+  trailTitleLine: {
+    flexDirection: "row",
+    alignItems: "center",
+    flexWrap: "wrap",
+    gap: 6,
   },
   tileTopRow: {
     flexDirection: "row",

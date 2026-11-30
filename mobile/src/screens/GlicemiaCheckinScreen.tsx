@@ -1,8 +1,7 @@
-import React, { useState } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   View,
   Text,
-  Image,
   TextInput,
   TouchableOpacity,
   ScrollView,
@@ -12,9 +11,7 @@ import {
   KeyboardAvoidingView,
   Platform,
 } from "react-native";
-import logoFaaz from "../assets/logo.png";
 import {
-  ArrowLeft,
   HeartPulse,
   CheckCircle2,
   Sparkles,
@@ -44,14 +41,38 @@ export function GlicemiaCheckinScreen({
   onSuccess,
 }: GlicemiaCheckinScreenProps) {
   const { paciente } = usePatientAuth();
-  const realPacienteId =
-    paciente?.id || "92dab67a-1977-4690-ae23-7cc60499a0c5";
+  const realPacienteId = paciente?.id || "";
   const nomePaciente = paciente?.nome || "Paciente FAAZ";
 
   const [valorInput, setValorInput] = useState<string>("");
   const [momentoSelecionado, setMomentoSelecionado] =
     useState<MomentoGlicemia>("JEJUM");
+  const [totalHoje, setTotalHoje] = useState<number>(0);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const submittingRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    if (!realPacienteId) return;
+    let active = true;
+    api.checkins
+      .getHistoricoGlicemia(realPacienteId, 1)
+      .then((res) => {
+        if (!active || !res) return;
+        const count =
+          typeof res.totalRegistrosHoje === "number"
+            ? res.totalRegistrosHoje
+            : Array.isArray(res.registrosHoje)
+              ? res.registrosHoje.length
+              : 0;
+        setTotalHoje(count);
+      })
+      .catch(() => {
+        // Silencioso
+      });
+    return () => {
+      active = false;
+    };
+  }, [realPacienteId]);
 
   const valorNumerico = parseInt(valorInput.replace(/\D/g, ""), 10);
   const isValorValido =
@@ -62,48 +83,53 @@ export function GlicemiaCheckinScreen({
   const isAlertaCritico = Boolean(classificacaoAtual?.isForaDoAlvo);
 
   async function handleRegistrarGlicemia() {
-    if (!isValorValido || isSubmitting) {
+    if (submittingRef.current || isSubmitting) return;
+    if (!isValorValido || !realPacienteId) {
       const msg = "Por favor, digite um valor de glicemia entre 20 e 600 mg/dL.";
-      if (typeof alert === "function") alert(msg);
+      if (Platform.OS === "web" && typeof alert === "function") alert(msg);
       else Alert.alert("Valor Inválido", msg);
       return;
     }
 
+    submittingRef.current = true;
     setIsSubmitting(true);
     try {
-      await api.checkins.registrarGlicemia({
+      const res = await api.checkins.registrarGlicemia({
         pacienteId: realPacienteId,
         valor: valorNumerico,
         momento: momentoSelecionado,
+        momentoClinico:
+          momentoSelecionado === "CASUAL" ? "AVULSO" : undefined,
       });
 
-      // 3. Re-fetch e Reatividade de Interface: atualiza os dados da tela anterior
       if (onSuccess) {
         onSuccess(valorNumerico, momentoSelecionado);
       }
 
-      // 2. Feedback visual nativo imediato
-      const feedbackMsg = isAlertaCritico
-        ? `Sua medição de ${valorNumerico} mg/dL foi sincronizada com prioridade médica.`
-        : `Medição de ${valorNumerico} mg/dL sincronizada com o prontuário de ${nomePaciente}.`;
+      const atualizado = Boolean(res?.atualizadoHoje);
+      const feedbackMsg = atualizado
+        ? `Medição de ${valorNumerico} mg/dL atualizada hoje sem duplicar este horário.`
+        : isAlertaCritico
+          ? `Sua medição de ${valorNumerico} mg/dL foi sincronizada com atenção da equipe médica.`
+          : `Medição de ${valorNumerico} mg/dL sincronizada com o prontuário de ${nomePaciente}.`;
 
-      if (typeof alert === "function") {
+      if (Platform.OS === "web" && typeof alert === "function") {
         alert(feedbackMsg);
       } else {
-        Alert.alert("Sucesso", feedbackMsg);
+        Alert.alert(atualizado ? "Glicemia atualizada" : "Sucesso", feedbackMsg);
       }
 
-      // Desmontagem automática e imediata da tela
       onBack();
     } catch (err: any) {
       const errorMsg =
         err?.message || "Não foi possível registrar a medição. Verifique a conexão.";
-      if (typeof alert === "function") {
+      if (Platform.OS === "web" && typeof alert === "function") {
         alert(errorMsg);
       } else {
         Alert.alert("Falha no Registro", errorMsg);
       }
     } finally {
+      submittingRef.current = false;
       setIsSubmitting(false);
     }
   }
@@ -126,6 +152,17 @@ export function GlicemiaCheckinScreen({
         contentContainerStyle={styles.scrollContent}
         keyboardShouldPersistTaps="handled"
       >
+        {totalHoje > 0 ? (
+          <View style={styles.doneTodayBanner}>
+            <CheckCircle2 size={15} color="#047857" />
+            <Text style={styles.doneTodayText}>
+              ✓ Feito hoje • {totalHoje}{" "}
+              {totalHoje === 1 ? "medição registrada" : "medições registradas"}{" "}
+              hoje
+            </Text>
+          </View>
+        ) : null}
+
         {/* CARD CENTRAL DE INPUT NUMÉRICO EM DESTAQUE */}
         <View style={styles.inputCard}>
           <View style={styles.badgeTop}>
@@ -287,6 +324,24 @@ const styles = StyleSheet.create({
     paddingHorizontal: 16,
     paddingTop: 20,
     paddingBottom: 40,
+  },
+  doneTodayBanner: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    backgroundColor: "#ecfdf5",
+    borderWidth: 1,
+    borderColor: "#a7f3d0",
+    borderRadius: 12,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginBottom: 14,
+  },
+  doneTodayText: {
+    flex: 1,
+    fontSize: 12,
+    fontWeight: "600",
+    color: "#047857",
   },
   inputCard: {
     backgroundColor: "#ffffff",

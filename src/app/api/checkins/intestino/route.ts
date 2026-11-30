@@ -64,27 +64,62 @@ export async function POST(req: NextRequest) {
         ? pacienteId.trim()
         : "paciente-teste-faaz";
 
+    const targetDate = data ? new Date(data) : new Date();
+    const safeDate = Number.isNaN(targetDate.getTime())
+      ? new Date()
+      : targetDate;
+    const {
+      dataDia: diaRef,
+      inicioUtc,
+      fimUtc,
+    } = getInicioFimDiaBR(safeDate);
+
     const repo = await getRepository(CheckinIntestinalEntity);
-    const checkin = await repo.save(
-      repo.create({
+    // Upsert diário (America/Sao_Paulo): edita o registro de hoje sem duplicar
+    const existenteHoje = await repo.findOne({
+      where: {
         pacienteId: finalPacienteId,
-        tipoBristol,
-        categoria,
-        sintomas,
-        data: data ? new Date(data) : new Date(),
-      }),
-    );
+        data: Between(inicioUtc, fimUtc),
+      },
+      order: { data: "DESC" },
+    });
+
+    let checkin: CheckinIntestinal;
+    let atualizadoHoje = false;
+
+    if (existenteHoje) {
+      existenteHoje.tipoBristol = tipoBristol;
+      existenteHoje.categoria = categoria;
+      existenteHoje.sintomas = sintomas;
+      existenteHoje.data = safeDate;
+      checkin = await repo.save(existenteHoje);
+      atualizadoHoje = true;
+    } else {
+      checkin = await repo.save(
+        repo.create({
+          pacienteId: finalPacienteId,
+          tipoBristol,
+          categoria,
+          sintomas,
+          data: safeDate,
+        }),
+      );
+    }
 
     return NextResponse.json(
       {
         success: true,
-        message: "Check-in intestinal salvo com sucesso!",
+        atualizadoHoje,
+        dataReferencia: diaRef,
+        message: atualizadoHoje
+          ? "Check-in intestinal de hoje atualizado com sucesso!"
+          : "Check-in intestinal salvo com sucesso!",
         data: {
           ...checkin,
           data: toIsoUtc(checkin.data) ?? new Date(checkin.data).toISOString(),
         },
       },
-      { status: 201 },
+      { status: atualizadoHoje ? 200 : 201 },
     );
   } catch (error: unknown) {
     console.error("[API_CHECKINS_INTESTINO_POST_ERROR]", error);
